@@ -1,5 +1,6 @@
-//! `feed comments` command.
+//! `feed comments` and `feed view-comment` commands.
 
+use linkedin_api::urn::CommentRef;
 use serde_json::Value;
 
 use crate::error::{CliError, CliResult};
@@ -35,6 +36,33 @@ pub async fn cmd_feed_comments(index: usize, count: u32, raw_json: bool) -> CliR
         print_comment(i + 1, comment);
     }
     Ok(())
+}
+
+pub async fn cmd_feed_view_comment(reference: &str, raw_json: bool) -> CliResult<()> {
+    let comment = CommentRef::parse(reference).ok_or_else(|| {
+        CliError::Input(format!(
+            "not a comment URN or comment link: {reference:?} \
+             (expected urn:li:fsd_comment:(...), urn:li:comment:(...), \
+             or a URL with a commentUrn parameter)"
+        ))
+    })?;
+
+    let (client, _path) = load_session_client()?;
+    let value = client.get_single_comment(&comment).await?;
+
+    if raw_json {
+        return print_json(&value);
+    }
+
+    match first_element(&value) {
+        Some(element) => print_comment(1, element),
+        None => println!("(comment not found: {})", comment.comment_urn()),
+    }
+    Ok(())
+}
+
+fn first_element(value: &Value) -> Option<&Value> {
+    value.get("elements")?.as_array()?.first()
 }
 
 fn social_detail_urn(element: &Value) -> CliResult<String> {

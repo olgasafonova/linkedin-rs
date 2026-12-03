@@ -26,6 +26,7 @@ The CLI (`linkedin-cli`) exposes 45 subcommands across 11 domains:
 | `feed read <n>` | Show full post details for item N from the last `feed list` |
 | `feed view <urn>` | Display a post by activity URN; scans your top-50 feed first and falls back to LinkedIn's `highlightedFeed` finder for out-of-window posts |
 | `feed comments <n>` | Show comments on post N from the last `feed list` |
+| `feed view-comment <ref>` | Show one comment by comment URN or "Copy link to comment" URL |
 | `feed react <urn>` | React to a post (LIKE, PRAISE, EMPATHY, etc.) |
 | `feed unreact <urn>` | Remove a reaction from a post |
 | `feed comment <urn> <text>` | Comment on a feed post |
@@ -216,6 +217,9 @@ li feed view urn:li:activity:7312345678901234567
 
 # Show comments on post #5 from the last feed list
 li feed comments 5
+
+# Show one comment from its "Copy link to comment" URL (or its URN)
+li feed view-comment 'https://www.linkedin.com/feed/update/urn:li:ugcPost:7312345678901234567?commentUrn=urn%3Ali%3Acomment%3A%28ugcPost%3A7312345678901234567%2C7312345678901234999%29'
 
 # Your own posts with engagement metrics
 li feed my-posts --count 10

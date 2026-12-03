@@ -1,12 +1,12 @@
 //! Feed-related API methods on `LinkedInClient`.
 //!
 //! Covers: feed listing, single-post lookup, my-posts, reactions
-//! (read/create/delete), comments (read/create), and post creation.
+//! (read/create/delete), comments (list/single/create), and post creation.
 
 use serde_json::Value;
 
 use crate::error::Error;
-use crate::urn::{ActivityUrn, ProfileUrn, SocialDetailUrn};
+use crate::urn::{ActivityUrn, CommentRef, ProfileUrn, SocialDetailUrn};
 
 use super::internal::{
     check_graphql_errors, check_response, graphql_params, restli_encode_string, take_array,
@@ -119,6 +119,27 @@ impl LinkedInClient {
         );
         let raw = self.graphql_get(&params).await?;
         unwrap_graphql(raw, "socialDashCommentsBySocialDetail")
+    }
+
+    /// Fetch one comment by its URN and the post it belongs to.
+    ///
+    /// Returns the `socialDashCommentsBySingleComment` collection: an
+    /// `elements` array holding the comment, in the same shape as one
+    /// element of [`get_comments`](Self::get_comments). Query hash and
+    /// variables checked live on 03-12-2026 against a ugcPost comment.
+    pub async fn get_single_comment(&self, comment: &CommentRef) -> Result<Value, Error> {
+        let variables = format!(
+            "(commentUrn:{},updateThreadUrn:{})",
+            restli_encode_string(comment.comment_urn()),
+            restli_encode_string(comment.thread_urn())
+        );
+        let params = graphql_params(
+            &variables,
+            "voyagerSocialDashComments.a84e91d6baaa2d2018fdc49f21541de5",
+            "SocialDashCommentsBySingleComment",
+        );
+        let raw = self.graphql_get(&params).await?;
+        unwrap_graphql(raw, "socialDashCommentsBySingleComment")
     }
 
     /// Fetch the authenticated user's own posts with engagement metrics.

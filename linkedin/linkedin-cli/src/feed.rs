@@ -12,7 +12,7 @@ mod stats;
 mod urn;
 mod write;
 
-pub use comments::cmd_feed_comments;
+pub use comments::{cmd_feed_comments, cmd_feed_view_comment};
 pub use full_view::{cmd_feed_read, cmd_feed_view};
 pub(crate) use helpers::SocialCounts;
 pub use list::{cmd_feed_list, FeedListOptions};
