@@ -45,7 +45,7 @@ pub(super) fn actor_name(update: &Value) -> &str {
 /// Engagement counts from `socialDetail.totalSocialActivityCounts`.
 /// A missing object or field reads as 0.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct SocialCounts {
+pub(crate) struct SocialCounts {
     pub views: u64,
     pub likes: u64,
     pub comments: u64,
@@ -55,9 +55,7 @@ pub(super) struct SocialCounts {
 impl SocialCounts {
     /// Read all four counts in one walk of the update.
     pub(super) fn of(update: &Value) -> Self {
-        let counts = update
-            .get("socialDetail")
-            .and_then(|s| s.get("totalSocialActivityCounts"));
+        let counts = activity_counts(update);
         let read = |key| {
             counts
                 .and_then(|c| c.get(key))
@@ -71,6 +69,22 @@ impl SocialCounts {
             shares: read("numShares"),
         }
     }
+
+    /// `numComments` as LinkedIn sent it, or `None` when the field is missing.
+    ///
+    /// [`Self::of`] reads a missing field as 0. A caller that skips work on a
+    /// zero count must tell the two apart, or a response without counts would
+    /// skip every post.
+    pub(crate) fn reported_comments(update: &Value) -> Option<u64> {
+        activity_counts(update)?.get("numComments")?.as_u64()
+    }
+}
+
+/// `socialDetail.totalSocialActivityCounts`, when present.
+fn activity_counts(update: &Value) -> Option<&Value> {
+    update
+        .get("socialDetail")
+        .and_then(|s| s.get("totalSocialActivityCounts"))
 }
 
 /// Map reaction type strings to compact display labels.
