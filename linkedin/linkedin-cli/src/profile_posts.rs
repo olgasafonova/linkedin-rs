@@ -36,14 +36,14 @@ pub async fn cmd_profile_posts(
     eprintln!("Fetching up to {} posts...", count);
     let response = client.get_member_posts(&profile_urn, 0, count).await?;
 
-    let elements_owned: Vec<Value> = response
+    let elements = response
         .get("elements")
         .and_then(|e| e.as_array())
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
 
     let queried_urn = profile_urn.as_str();
-    let mut posts: Vec<Value> = elements_owned.iter().map(extract_post_data).collect();
+    let mut posts: Vec<Value> = elements.iter().map(extract_post_data).collect();
 
     if with_first_comment {
         attach_first_comments(&client, &mut posts).await;

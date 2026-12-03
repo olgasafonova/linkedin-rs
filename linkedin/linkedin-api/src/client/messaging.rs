@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::error::Error;
 use crate::urn::{ConversationUrn, ProfileUrn};
 
-use super::internal::{graphql_params, restli_encode_string, unwrap_graphql};
+use super::internal::{graphql_params, restli_encode_string, take_array, unwrap_graphql};
 use super::LinkedInClient;
 
 /// Inbox category accepted by LinkedIn's `messengerConversationsByCategory`
@@ -81,7 +81,7 @@ impl LinkedInClient {
             "MessengerConversationsByCategory",
         );
         let raw = self.graphql_get(&params).await?;
-        unwrap_graphql(&raw, "messengerConversationsByCategory")
+        unwrap_graphql(raw, "messengerConversationsByCategory")
     }
 
     /// Send a message to a LinkedIn member via the Dash createMessage endpoint.
@@ -207,13 +207,12 @@ impl LinkedInClient {
                 "MessengerMessagesByConversation",
             );
             let raw = self.graphql_get(&params).await?;
-            let page = unwrap_graphql(&raw, "messengerMessagesByConversation")?;
-            let elements = page
-                .get("elements")
-                .and_then(|e| e.as_array())
-                .cloned()
-                .unwrap_or_default();
-            metadata = page.get("metadata").cloned().unwrap_or(Value::Null);
+            let mut page = unwrap_graphql(raw, "messengerMessagesByConversation")?;
+            let elements = take_array(&mut page, "elements");
+            metadata = page
+                .get_mut("metadata")
+                .map(Value::take)
+                .unwrap_or(Value::Null);
             let next = metadata
                 .get("nextCursor")
                 .and_then(|c| c.as_str())

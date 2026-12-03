@@ -40,7 +40,7 @@ impl LinkedInClient {
             "SearchClusterCollection",
         );
         let raw = self.graphql_get(&params).await?;
-        unwrap_graphql(&raw, "searchDashClustersByAll")
+        unwrap_graphql(raw, "searchDashClustersByAll")
     }
 
     /// Search for jobs by keywords. Uses the dedicated
@@ -62,7 +62,7 @@ impl LinkedInClient {
             "JobCardsByJobSearch",
         );
         let raw = self.graphql_get(&params).await?;
-        unwrap_graphql(&raw, "jobsDashJobCardsByJobSearch")
+        unwrap_graphql(raw, "jobsDashJobCardsByJobSearch")
     }
 }
 

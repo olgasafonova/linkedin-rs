@@ -20,6 +20,6 @@ impl LinkedInClient {
             "NotificationsCardsByFilterVanityName",
         );
         let raw = self.graphql_get(&params).await?;
-        unwrap_graphql(&raw, "identityDashNotificationCardsByFilterVanityName")
+        unwrap_graphql(raw, "identityDashNotificationCardsByFilterVanityName")
     }
 }

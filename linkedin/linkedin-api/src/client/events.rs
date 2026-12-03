@@ -18,7 +18,7 @@ impl LinkedInClient {
             variables
         );
         let raw = self.graphql_get(&params).await?;
-        unwrap_graphql(&raw, "eventsDashProfessionalEventsByEventIdentifier")
+        unwrap_graphql(raw, "eventsDashProfessionalEventsByEventIdentifier")
     }
 
     /// Fetch attendees of a LinkedIn event.

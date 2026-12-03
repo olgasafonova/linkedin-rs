@@ -53,7 +53,7 @@ impl LinkedInClient {
             "ReceivedInvitationViews",
         );
         let raw = self.graphql_get(&params).await?;
-        unwrap_graphql(&raw, "relationshipsDashInvitationViewsByReceived")
+        unwrap_graphql(raw, "relationshipsDashInvitationViewsByReceived")
     }
 
     /// Accept a pending connection invitation.

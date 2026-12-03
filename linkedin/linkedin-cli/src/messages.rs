@@ -806,7 +806,7 @@ pub async fn cmd_messages_list(
     let elements = value
         .get("elements")
         .and_then(|e| e.as_array())
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
 
     println!("Conversations ({})", elements.len());
@@ -852,7 +852,7 @@ pub async fn cmd_messages_read(
     let elements = value
         .get("elements")
         .and_then(|e| e.as_array())
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
 
     println!("Messages in {} ({})", conversation_id, elements.len());
@@ -863,7 +863,7 @@ pub async fn cmd_messages_read(
         return Ok(());
     }
 
-    for event in &elements {
+    for event in elements {
         print_graphql_message(event);
         println!();
     }
