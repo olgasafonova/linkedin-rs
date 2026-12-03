@@ -82,24 +82,27 @@ pub async fn cmd_auth_status(local_only: bool) -> CliResult<()> {
         Ok(me) => {
             println!("Status: authenticated");
             crate::session::remember_self_public_id(&me);
-            // Try to extract a display name from the response.
-            if let Some(mini) = me.get("miniProfile") {
-                let first = mini.get("firstName").and_then(|v| v.as_str()).unwrap_or("");
-                let last = mini.get("lastName").and_then(|v| v.as_str()).unwrap_or("");
-                if !first.is_empty() || !last.is_empty() {
-                    println!("Logged in as: {} {}", first, last);
-                }
-            }
-            if let Some(id) = me.get("plainId").and_then(|v| v.as_i64()) {
-                println!("Member ID: {}", id);
-            }
-            Ok(())
+            print_me_identity(&me);
         }
         Err(e) => {
             println!("Status: session invalid or expired");
             println!("API error: {e}");
-            Ok(())
         }
+    }
+    Ok(())
+}
+
+/// Print the display name and member ID from a `/me` response, when present.
+fn print_me_identity(me: &serde_json::Value) {
+    if let Some(mini) = me.get("miniProfile") {
+        let first = mini.get("firstName").and_then(|v| v.as_str()).unwrap_or("");
+        let last = mini.get("lastName").and_then(|v| v.as_str()).unwrap_or("");
+        if !first.is_empty() || !last.is_empty() {
+            println!("Logged in as: {} {}", first, last);
+        }
+    }
+    if let Some(id) = me.get("plainId").and_then(|v| v.as_i64()) {
+        println!("Member ID: {}", id);
     }
 }
 

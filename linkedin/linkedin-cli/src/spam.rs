@@ -122,23 +122,13 @@ fn last_message_body(conv: &serde_json::Value) -> Option<String> {
 
 /// Check if an invitation element looks like recruiter spam.
 pub fn is_spam_invitation(inv: &serde_json::Value) -> bool {
-    if let Some(headline) = inv
+    let headline = inv
         .get("subtitle")
         .and_then(|t| t.get("text"))
-        .and_then(|v| v.as_str())
-    {
-        if looks_like_spam(headline) {
-            return true;
-        }
-    }
-    if let Some(msg) = inv
+        .and_then(|v| v.as_str());
+    let message = inv
         .get("invitation")
         .and_then(|i| i.get("message"))
-        .and_then(|v| v.as_str())
-    {
-        if looks_like_spam(msg) {
-            return true;
-        }
-    }
-    false
+        .and_then(|v| v.as_str());
+    headline.is_some_and(looks_like_spam) || message.is_some_and(looks_like_spam)
 }

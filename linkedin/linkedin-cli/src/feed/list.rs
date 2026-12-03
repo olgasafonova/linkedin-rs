@@ -10,7 +10,7 @@ use crate::util::{print_paging_header, truncate_with_ellipsis};
 
 use super::cache::save_feed_cache;
 use super::helpers::{
-    actor_name, commentary_text, field_str, print_json, social_count, unwrap_update_v2,
+    actor_name, commentary_text, field_str, print_json, unwrap_update_v2, SocialCounts,
 };
 use linkedin_api::feed_extract::extract_media_type_label;
 
@@ -111,8 +111,9 @@ fn print_feed_item(index: usize, item: &Value) {
     let actor = actor_name(update);
     let commentary_display = truncate_with_ellipsis(commentary_text(update), 120);
     let urn = field_str(item, "entityUrn");
-    let likes = social_count(update, "numLikes");
-    let comments = social_count(update, "numComments");
+    let SocialCounts {
+        likes, comments, ..
+    } = SocialCounts::of(update);
     let media_label = extract_media_type_label(update);
 
     println!("[{}] {} {}", index, actor, urn);
