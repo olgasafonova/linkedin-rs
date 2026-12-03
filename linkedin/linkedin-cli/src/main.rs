@@ -12,6 +12,7 @@ mod messages;
 mod notifications;
 mod profile;
 mod profile_posts;
+mod profile_urn_cache;
 mod search;
 mod session;
 mod spam;
