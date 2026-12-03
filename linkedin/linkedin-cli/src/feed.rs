@@ -14,6 +14,7 @@ mod write;
 
 pub use comments::cmd_feed_comments;
 pub use full_view::{cmd_feed_read, cmd_feed_view};
+pub(crate) use helpers::SocialCounts;
 pub use list::{cmd_feed_list, FeedListOptions};
 pub use my_posts::cmd_feed_my_posts;
 pub use reactions::{cmd_feed_reactions, FeedReactionsOptions};

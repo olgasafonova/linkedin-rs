@@ -8,6 +8,7 @@ use linkedin_api::client::LinkedInClient;
 use linkedin_api::urn::SocialDetailUrn;
 
 use crate::error::CliResult;
+use crate::feed::SocialCounts;
 use crate::profile::{field_str, nested_text, print_json};
 use crate::session::load_session_client;
 use crate::util::truncate_with_ellipsis;
@@ -18,6 +19,8 @@ use crate::util::truncate_with_ellipsis;
 /// most-recent N posts, and (when `--with-first-comment`) follows up with one
 /// `get_comments` call per post to surface URLs the author dropped in their
 /// own first comment — the canonical LinkedIn "link in first comment" pattern.
+/// Posts that report zero comments are skipped: each `get_comments` call costs
+/// at least a second under the client throttle.
 ///
 /// The CLI does no time-window filtering; the relative time string ("2d",
 /// "1w") is exposed under `postedAtRelative` for callers to filter on. Date
@@ -46,7 +49,7 @@ pub async fn cmd_profile_posts(
     let mut posts: Vec<Value> = elements.iter().map(extract_post_data).collect();
 
     if with_first_comment {
-        attach_first_comments(&client, &mut posts).await;
+        attach_first_comments(&client, elements, &mut posts).await;
     }
 
     if raw_json {
@@ -69,8 +72,17 @@ pub async fn cmd_profile_posts(
 
 /// Fetch each post's author first-comment and attach it under
 /// `firstCommentByAuthor`. Posts with no fetchable comment are left untouched.
-async fn attach_first_comments(client: &LinkedInClient, posts: &mut [Value]) {
-    for post in posts.iter_mut() {
+///
+/// `elements` are the raw updates `posts` were extracted from, in the same
+/// order; they carry the comment count, which the extracted posts do not.
+/// Posts whose update reports zero comments make no request.
+async fn attach_first_comments(client: &LinkedInClient, elements: &[Value], posts: &mut [Value]) {
+    let mut skipped = 0;
+    for (element, post) in elements.iter().zip(posts.iter_mut()) {
+        if reports_no_comments(element) {
+            skipped += 1;
+            continue;
+        }
         let Some(comment_data) = fetch_first_comment_by_author(client, post).await else {
             continue;
         };
@@ -78,6 +90,15 @@ async fn attach_first_comments(client: &LinkedInClient, posts: &mut [Value]) {
             obj.insert("firstCommentByAuthor".to_string(), comment_data);
         }
     }
+    if skipped > 0 {
+        eprintln!("Skipped the comment fetch for {skipped} post(s) with no comments.");
+    }
+}
+
+/// True only when the update reports `numComments: 0`. A missing count is
+/// not read as zero, so such posts still get their comments fetched.
+fn reports_no_comments(element: &Value) -> bool {
+    SocialCounts::reported_comments(unwrap_update_v2_local(element)) == Some(0)
 }
 
 /// Pull the canonical fields the skill needs out of a single UpdateV2
@@ -461,6 +482,52 @@ mod tests {
             activity_urn_from_fs_update(entity),
             "urn:li:activity:7447168805107032064"
         );
+    }
+
+    /// Flat `memberShareFeed` element with the counts object shaped like the
+    /// live response for another member's post (03-12-2026): `numViews` is
+    /// absent, the other three counts are present.
+    fn element_with_counts(counts: Value) -> Value {
+        json!({
+            "entityUrn": "urn:li:fs_updateV2:(urn:li:activity:1,MEMBER_SHARES,DEBUG,DEFAULT,false)",
+            "socialDetail": {
+                "commentingDisabled": false,
+                "totalSocialActivityCounts": counts
+            }
+        })
+    }
+
+    #[test]
+    fn reports_no_comments_when_count_is_zero() {
+        let element = element_with_counts(json!({"numComments": 0, "numLikes": 4, "numShares": 0}));
+        assert!(reports_no_comments(&element));
+    }
+
+    #[test]
+    fn reports_comments_when_count_is_positive() {
+        let element =
+            element_with_counts(json!({"numComments": 19, "numLikes": 492, "numShares": 39}));
+        assert!(!reports_no_comments(&element));
+    }
+
+    #[test]
+    fn missing_comment_count_is_not_read_as_zero() {
+        let no_field = element_with_counts(json!({"numLikes": 4}));
+        assert!(!reports_no_comments(&no_field));
+        let no_social_detail = json!({"entityUrn": "urn:li:activity:1"});
+        assert!(!reports_no_comments(&no_social_detail));
+    }
+
+    #[test]
+    fn reports_no_comments_reads_through_update_v2_wrapper() {
+        let element = json!({
+            "value": {
+                "com.linkedin.voyager.feed.render.UpdateV2": {
+                    "socialDetail": {"totalSocialActivityCounts": {"numComments": 0}}
+                }
+            }
+        });
+        assert!(reports_no_comments(&element));
     }
 
     #[test]
