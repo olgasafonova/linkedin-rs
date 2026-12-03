@@ -47,11 +47,17 @@ fn browser_cookies_path() -> CliResult<std::path::PathBuf> {
     if let Some(override_path) = std::env::var_os("LINKEDIN_COOKIES_FILE") {
         return Ok(std::path::PathBuf::from(override_path));
     }
+    Ok(session_dir()?.join("browser_cookies.json"))
+}
+
+/// The directory holding the session file, where the CLI's other local
+/// state (browser cookies, the profile URN cache) also lives.
+pub fn session_dir() -> CliResult<std::path::PathBuf> {
     let session_path = Session::default_path().map_err(|e| CliError::Session(format!("{e}")))?;
-    let session_dir = session_path
+    session_path
         .parent()
-        .ok_or_else(|| CliError::Session("session path has no parent directory".to_string()))?;
-    Ok(session_dir.join("browser_cookies.json"))
+        .map(std::path::Path::to_path_buf)
+        .ok_or_else(|| CliError::Session("session path has no parent directory".to_string()))
 }
 
 /// Cache the signed-in member's own vanity slug into the session file.

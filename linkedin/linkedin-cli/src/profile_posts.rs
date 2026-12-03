@@ -10,12 +10,14 @@ use linkedin_api::urn::SocialDetailUrn;
 use crate::error::CliResult;
 use crate::feed::SocialCounts;
 use crate::profile::{field_str, nested_text, print_json};
+use crate::profile_urn_cache::resolve_profile_urn_cached;
 use crate::session::load_session_client;
 use crate::util::truncate_with_ellipsis;
 
 /// Handle `profile posts <public_id> [--count N] [--with-first-comment] [--json]`.
 ///
-/// Resolves the slug to a `fsd_profile` URN, calls `get_member_posts` for the
+/// Resolves the slug to a `fsd_profile` URN (through the on-disk cache in
+/// [`crate::profile_urn_cache`]), calls `get_member_posts` for the
 /// most-recent N posts, and (when `--with-first-comment`) follows up with one
 /// `get_comments` call per post to surface URLs the author dropped in their
 /// own first comment — the canonical LinkedIn "link in first comment" pattern.
@@ -33,11 +35,12 @@ pub async fn cmd_profile_posts(
 ) -> CliResult<()> {
     let (client, _path) = load_session_client()?;
 
-    eprintln!("Resolving profile URN for '{}'...", public_id);
-    let profile_urn = client.resolve_profile_urn(public_id).await?;
+    let mut profile = resolve_profile_urn_cached(&client, public_id).await?;
+    let profile_urn = profile.urn().clone();
 
     eprintln!("Fetching up to {} posts...", count);
-    let response = client.get_member_posts(&profile_urn, 0, count).await?;
+    let response =
+        profile.forget_if_stale(client.get_member_posts(&profile_urn, 0, count).await)?;
 
     let elements = response
         .get("elements")
