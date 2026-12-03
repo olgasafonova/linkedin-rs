@@ -161,6 +161,7 @@ pass_through_urn! {
 ///   `commentUrn` query parameter
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommentRef {
+    comment_id: String,
     comment_urn: String,
     thread_urn: String,
 }
@@ -174,6 +175,11 @@ impl CommentRef {
             return Self::from_urn(input);
         }
         Self::from_url(&url::Url::parse(input).ok()?)
+    }
+
+    /// The numeric comment id, e.g. `7524060727691730944`.
+    pub fn comment_id(&self) -> &str {
+        &self.comment_id
     }
 
     /// The `urn:li:fsd_comment:(...)` URN.
@@ -204,6 +210,7 @@ impl CommentRef {
         let valid_id = !comment_id.is_empty() && comment_id.bytes().all(|b| b.is_ascii_digit());
         let valid_thread = thread.len() > "urn:li:".len() && thread.starts_with("urn:li:");
         (valid_id && valid_thread).then(|| Self {
+            comment_id: comment_id.to_string(),
             comment_urn: format!("urn:li:fsd_comment:({comment_id},{thread})"),
             thread_urn: thread,
         })
@@ -509,6 +516,7 @@ mod tests {
         let parsed = parsed.expect("must parse");
         assert_eq!(parsed.comment_urn(), FSD_COMMENT);
         assert_eq!(parsed.thread_urn(), POST);
+        assert_eq!(parsed.comment_id(), "7524038155793207296");
     }
 
     #[test]

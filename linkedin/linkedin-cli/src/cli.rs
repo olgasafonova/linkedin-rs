@@ -152,6 +152,21 @@ pub enum FeedAction {
         #[arg(long)]
         json: bool,
     },
+    /// Show replies to one comment, oldest first, hidden ones included
+    ///
+    /// Takes the same comment URN or comment link as `view-comment`.
+    Replies {
+        /// Comment URN or comment link
+        comment: String,
+
+        /// Number of replies to fetch (default: 10)
+        #[arg(long, default_value = "10")]
+        count: u32,
+
+        /// Output raw JSON instead of human-readable format
+        #[arg(long)]
+        json: bool,
+    },
     /// Show full post details for item N from the last `feed list`
     Read {
         /// 1-based index from the most recent `feed list` output

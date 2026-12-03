@@ -34,8 +34,8 @@ use connections::{
 use events::{cmd_event_attendees, cmd_event_view};
 use feed::{
     cmd_feed_comment, cmd_feed_comments, cmd_feed_list, cmd_feed_my_posts, cmd_feed_post,
-    cmd_feed_react, cmd_feed_reactions, cmd_feed_read, cmd_feed_stats, cmd_feed_unreact,
-    cmd_feed_view, cmd_feed_view_comment, FeedCommentOptions, FeedListOptions,
+    cmd_feed_react, cmd_feed_reactions, cmd_feed_read, cmd_feed_replies, cmd_feed_stats,
+    cmd_feed_unreact, cmd_feed_view, cmd_feed_view_comment, FeedCommentOptions, FeedListOptions,
     FeedReactionsOptions,
 };
 use messages::{
@@ -169,6 +169,11 @@ async fn dispatch_feed(action: FeedAction) {
         FeedAction::ViewComment { comment, json } => {
             exit_on_err(cmd_feed_view_comment(&comment, json).await)
         }
+        FeedAction::Replies {
+            comment,
+            count,
+            json,
+        } => exit_on_err(cmd_feed_replies(&comment, count, json).await),
         FeedAction::Read { index, json } => exit_on_err(cmd_feed_read(index, json)),
         FeedAction::View { activity_urn, json } => {
             exit_on_err(cmd_feed_view(&activity_urn, json).await)

@@ -1,7 +1,8 @@
 //! Feed-related API methods on `LinkedInClient`.
 //!
 //! Covers: feed listing, single-post lookup, my-posts, reactions
-//! (read/create/delete), comments (list/single/create), and post creation.
+//! (read/create/delete), comments (list/single/replies/create), and post
+//! creation.
 
 use serde_json::Value;
 
@@ -140,6 +141,41 @@ impl LinkedInClient {
         );
         let raw = self.graphql_get(&params).await?;
         unwrap_graphql(raw, "socialDashCommentsBySingleComment")
+    }
+
+    /// Fetch one page of replies to a comment, oldest first.
+    ///
+    /// `cursor` is the `metadata.replyNextCursor` of the previous page
+    /// (see [`next_reply_cursor`]). With `None`, the page starts at the
+    /// parent comment's own creation time, so it holds the first replies,
+    /// hidden ones included. Returns the `socialDashCommentsByRepliesByCursor`
+    /// collection: `elements` in the same shape as
+    /// [`get_comments`](Self::get_comments), plus `metadata`.
+    ///
+    /// Query hash, variables and cursor format checked live on 03-12-2026
+    /// against a comment with one hidden reply on a ugcPost-backed post.
+    pub async fn get_comment_replies(
+        &self,
+        comment: &CommentRef,
+        count: u32,
+        cursor: Option<&str>,
+    ) -> Result<Value, Error> {
+        let cursor = match cursor {
+            Some(c) => c.to_string(),
+            None => first_reply_cursor(comment.comment_id())?,
+        };
+        let variables = format!(
+            "(commentUrn:{},count:{count},cursor:{})",
+            restli_encode_string(comment.comment_urn()),
+            restli_encode_string(&cursor)
+        );
+        let params = graphql_params(
+            &variables,
+            "voyagerSocialDashComments.8ada653d14b465e4f86d3ed7dcbe6695",
+            "SocialDashCommentsByRepliesByCursor",
+        );
+        let raw = self.graphql_get(&params).await?;
+        unwrap_graphql(raw, "socialDashCommentsByRepliesByCursor")
     }
 
     /// Fetch the authenticated user's own posts with engagement metrics.
@@ -455,6 +491,34 @@ fn organization_id_from_urn(urn: &str) -> Option<String> {
     }
 }
 
+/// The cursor for the next page of replies, from a
+/// [`get_comment_replies`](LinkedInClient::get_comment_replies) result.
+/// `None` means there are no more replies.
+pub fn next_reply_cursor(page: &Value) -> Option<&str> {
+    page.get("metadata")?
+        .get("replyNextCursor")?
+        .as_str()
+        .filter(|c| !c.is_empty())
+}
+
+/// Build the cursor for the first page of replies to a comment.
+///
+/// The replies finder pages by time. Its cursor is base64 of
+/// `NEXT_<epoch ms>_CLEAN` (replies after that moment) or
+/// `PREVIOUS_<epoch ms>_CLEAN` (replies before it); the web client sends
+/// the same token inside its own request (captured 03-12-2026). A comment
+/// id carries its creation time in the bits above the low 22, to within
+/// 1 ms, and every reply is newer than its parent, so `NEXT_` at the
+/// parent's time returns all replies from the first.
+fn first_reply_cursor(comment_id: &str) -> Result<String, Error> {
+    use base64::Engine as _;
+    let id: u64 = comment_id
+        .parse()
+        .map_err(|_| Error::InvalidInput(format!("comment id is not numeric: {comment_id}")))?;
+    let created_ms = id >> 22;
+    Ok(base64::engine::general_purpose::STANDARD.encode(format!("NEXT_{created_ms}_CLEAN")))
+}
+
 /// Encode an organization id as the `x-li-actor` header value the web client
 /// sends: base64 of `organizationId=<id>`.
 fn encode_actor(org_id: &str) -> String {
@@ -480,6 +544,34 @@ mod tests {
         assert_eq!(organization_id_from_urn("urn:li:activity:123"), None);
         assert_eq!(organization_id_from_urn("urn:li:organization:abc"), None);
         assert_eq!(organization_id_from_urn("urn:li:organization:"), None);
+    }
+
+    #[test]
+    fn first_reply_cursor_matches_live_validated_value() {
+        // Comment 7524060727691730944 was created at 1793875867770 ms; this
+        // cursor returned both of its replies on 03-12-2026.
+        assert_eq!(
+            first_reply_cursor("7524060727691730944").unwrap(),
+            "TkVYVF8xNzkzODc1ODY3NzcwX0NMRUFO"
+        );
+    }
+
+    #[test]
+    fn first_reply_cursor_rejects_non_numeric_id() {
+        assert!(first_reply_cursor("abc").is_err());
+    }
+
+    #[test]
+    fn next_reply_cursor_reads_metadata() {
+        let page = json!({"metadata": {"replyNextCursor": "TkVYVF8xX0NMRUFO"}});
+        assert_eq!(next_reply_cursor(&page), Some("TkVYVF8xX0NMRUFO"));
+        for end in [
+            json!({"metadata": {"replyNextCursor": null}}),
+            json!({"metadata": {"replyNextCursor": ""}}),
+            json!({"elements": []}),
+        ] {
+            assert_eq!(next_reply_cursor(&end), None, "{end}");
+        }
     }
 
     #[test]
