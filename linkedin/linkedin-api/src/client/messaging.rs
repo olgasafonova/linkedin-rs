@@ -47,8 +47,8 @@ impl FromStr for ConversationCategory {
 }
 
 impl LinkedInClient {
-    /// Fetch the user's primary-inbox conversations, optionally paginating
-    /// backwards with a `lastActivityBefore` timestamp cursor.
+    /// Fetch up to `count` of the user's primary-inbox conversations,
+    /// optionally only those last active before `created_before`.
     ///
     /// Thin wrapper over [`get_conversations_by_category`] pinned to
     /// [`ConversationCategory::PrimaryInbox`] for the many existing callers.
@@ -65,8 +65,16 @@ impl LinkedInClient {
         .await
     }
 
-    /// Fetch conversations from a specific inbox `category`, optionally
-    /// paginating backwards with a `last_activity_before` timestamp cursor.
+    /// Fetch up to `count` conversations from a specific inbox `category`,
+    /// newest first, optionally only those last active before
+    /// `last_activity_before` (epoch millis).
+    ///
+    /// LinkedIn silently ignores a `lastActivityBefore` variable on this
+    /// query (verified live 03-12-2026: the same page came back with and
+    /// without it). The only paging it honours is the opaque
+    /// `metadata.nextCursor` it hands back. This follows that cursor until
+    /// `count` conversations pass the filter or the inbox runs out, and
+    /// returns `{ elements, metadata }` like a single page.
     pub async fn get_conversations_by_category(
         &self,
         count: u32,
@@ -74,14 +82,42 @@ impl LinkedInClient {
         category: ConversationCategory,
     ) -> Result<Value, Error> {
         let mailbox_urn = self.my_profile_urn().await?;
-        let vars = build_conversations_vars(mailbox_urn, category, count, last_activity_before);
-        let params = graphql_params(
-            &vars,
-            "voyagerMessagingDashMessengerConversations.7dc50d3efc3953190125aca9c05f0af6",
-            "MessengerConversationsByCategory",
-        );
-        let raw = self.graphql_get(&params).await?;
-        unwrap_graphql(raw, "messengerConversationsByCategory")
+        let wanted = count as usize;
+        let page_size = count.clamp(1, CONVERSATION_PAGE_SIZE);
+
+        let mut kept: Vec<Value> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut cursor: Option<String> = None;
+        let mut metadata = Value::Null;
+        for _ in 0..MAX_CONVERSATION_PAGES {
+            let vars =
+                build_conversations_vars(mailbox_urn, category, page_size, cursor.as_deref());
+            let params = graphql_params(
+                &vars,
+                "voyagerMessagingDashMessengerConversations.7dc50d3efc3953190125aca9c05f0af6",
+                "MessengerConversationsByCategory",
+            );
+            let raw = self.graphql_get(&params).await?;
+            let mut page = unwrap_graphql(raw, "messengerConversationsByCategory")?;
+            let elements = take_array(&mut page, "elements");
+            metadata = page
+                .get_mut("metadata")
+                .map(Value::take)
+                .unwrap_or(Value::Null);
+            let next = metadata
+                .get("nextCursor")
+                .and_then(|c| c.as_str())
+                .map(str::to_string);
+            let page_empty = elements.is_empty();
+            keep_conversations(&mut kept, &mut seen, elements, last_activity_before);
+            if kept.len() >= wanted || thread_exhausted(page_empty, &next, &cursor) {
+                break;
+            }
+            cursor = next;
+        }
+
+        kept.truncate(wanted);
+        Ok(serde_json::json!({ "elements": kept, "metadata": metadata }))
     }
 
     /// Send a message to a LinkedIn member via the Dash createMessage endpoint.
@@ -281,23 +317,57 @@ impl std::fmt::Display for ThreadId<'_> {
     }
 }
 
+/// Conversations per request when walking the inbox.
+const CONVERSATION_PAGE_SIZE: u32 = 20;
+
+/// Upper bound on requests per inbox read (2,000 conversations), so a cursor
+/// that never terminates cannot loop forever.
+const MAX_CONVERSATION_PAGES: usize = 100;
+
+/// Append conversations last active strictly before `before` (if given),
+/// skipping any `entityUrn` already kept. LinkedIn returns the inbox newest
+/// first, so appending page by page keeps that order.
+fn keep_conversations(
+    kept: &mut Vec<Value>,
+    seen: &mut std::collections::HashSet<String>,
+    page: Vec<Value>,
+    before: Option<u64>,
+) {
+    let active = |c: &Value| {
+        c.get("lastActivityAt")
+            .and_then(|t| t.as_u64())
+            .unwrap_or(0)
+    };
+    for c in page {
+        if before.is_some_and(|b| active(&c) >= b) {
+            continue;
+        }
+        if let Some(urn) = c.get("entityUrn").and_then(|u| u.as_str()) {
+            if !seen.insert(urn.to_string()) {
+                continue;
+            }
+        }
+        kept.push(c);
+    }
+}
+
 /// Build the GraphQL `variables` tuple for `messengerConversationsByCategory`.
-/// The `lastActivityBefore` clause is appended only when a cursor timestamp
-/// is supplied, matching the shapes captured from live traffic.
+/// The `nextCursor` clause is appended only when LinkedIn handed back a
+/// cursor on the previous page, matching the shapes captured from live traffic.
 fn build_conversations_vars(
     mailbox_urn: &str,
     category: ConversationCategory,
     count: u32,
-    last_activity_before: Option<u64>,
+    next_cursor: Option<&str>,
 ) -> String {
     let encoded_urn = restli_encode_string(mailbox_urn);
-    match last_activity_before {
-        Some(ts) => format!(
-            "(mailboxUrn:{},category:{},count:{},lastActivityBefore:{})",
+    match next_cursor.filter(|c| !c.is_empty()) {
+        Some(cursor) => format!(
+            "(mailboxUrn:{},category:{},count:{},nextCursor:{})",
             encoded_urn,
             category.as_str(),
             count,
-            ts
+            restli_encode_string(cursor)
         ),
         None => format!(
             "(mailboxUrn:{},category:{},count:{})",
@@ -461,10 +531,44 @@ mod tests {
             "urn:li:fsd_profile:ME",
             ConversationCategory::PrimaryInbox,
             10,
-            Some(1774352369361),
+            Some("REVTQ0VORElORyYxNzk2MjExNjIwNzQ0JjItTW1N=="),
         );
-        assert!(vars.contains("category:PRIMARY_INBOX"));
-        assert!(vars.ends_with(",lastActivityBefore:1774352369361)"));
+        assert!(vars.contains("category:PRIMARY_INBOX,count:10"));
+        assert!(vars.ends_with(",nextCursor:REVTQ0VORElORyYxNzk2MjExNjIwNzQ0JjItTW1N%3D%3D)"));
+        assert!(!vars.contains("lastActivityBefore"));
+    }
+
+    #[test]
+    fn conversations_vars_treat_empty_cursor_as_absent() {
+        let vars = build_conversations_vars(
+            "urn:li:fsd_profile:ME",
+            ConversationCategory::PrimaryInbox,
+            10,
+            Some(""),
+        );
+        assert!(!vars.contains("nextCursor"));
+    }
+
+    #[test]
+    fn keep_conversations_filters_by_before_and_dedupes_across_pages() {
+        use serde_json::json;
+        let mut kept = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let page1 = vec![
+            json!({"entityUrn": "a", "lastActivityAt": 300}),
+            json!({"entityUrn": "b", "lastActivityAt": 200}),
+        ];
+        let page2 = vec![
+            json!({"entityUrn": "b", "lastActivityAt": 200}),
+            json!({"entityUrn": "c", "lastActivityAt": 100}),
+        ];
+        keep_conversations(&mut kept, &mut seen, page1, Some(300));
+        keep_conversations(&mut kept, &mut seen, page2, Some(300));
+        let urns: Vec<&str> = kept
+            .iter()
+            .map(|c| c["entityUrn"].as_str().unwrap())
+            .collect();
+        assert_eq!(urns, ["b", "c"]);
     }
 
     #[test]

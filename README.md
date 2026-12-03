@@ -37,7 +37,7 @@ The CLI (`linkedin-cli`) exposes 45 subcommands across 11 domains:
 | `feed stats` | Aggregate engagement across your recent posts: totals, per-post averages, and engagement rate (interactions ÷ views) |
 | `feed post <text>` | Create a new text post (public or connections-only) |
 | **Messages** | |
-| `messages list` | List conversations from the primary or spam inbox (`--category primary\|spam`); cursor-based pagination |
+| `messages list` | List conversations from the primary or spam inbox (`--category primary\|spam`); `--count` (default 10) fetches as many pages as needed, `--before <epoch_ms>` to filter |
 | `messages read <id>` | Read the newest messages in a conversation (`--count`, default 20; `--before <epoch_ms>` to filter) |
 | `messages send <recipient> <text> [--also <recipient>]...` | Send a message to a connection (new conversation); repeat `--also` to start a group conversation |
 | `messages reply <id> <text>` | Reply to an existing conversation thread (stays in-thread for InMail/recruiter threads too) |

@@ -707,7 +707,7 @@ pub enum MessagesAction {
         #[arg(long, default_value = "10")]
         count: u32,
 
-        /// Cursor for pagination: epoch-millis timestamp to fetch conversations created before
+        /// Only show conversations last active before this epoch-millis timestamp
         #[arg(long)]
         before: Option<u64>,
 
