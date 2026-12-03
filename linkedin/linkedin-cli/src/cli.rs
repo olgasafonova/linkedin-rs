@@ -366,6 +366,15 @@ pub enum ProfileAction {
         #[arg(long)]
         json: bool,
     },
+    /// Show how often your profile appeared across LinkedIn
+    ///
+    /// All appearances, search appearances, the change over the period,
+    /// and where you appeared (posts, comments, search, ...).
+    Appearances {
+        /// Output raw JSON instead of human-readable format
+        #[arg(long)]
+        json: bool,
+    },
     /// Audit your profile for staleness and missing sections
     Audit {
         /// Output raw JSON instead of human-readable format
