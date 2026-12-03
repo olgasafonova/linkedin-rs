@@ -10,8 +10,8 @@ use crate::util::{print_paging_header, truncate_with_ellipsis};
 
 use super::cache::save_feed_cache;
 use super::helpers::{
-    commentary_text, field_str, nested_text, print_json, reaction_emoji, social_count,
-    unwrap_update_v2,
+    commentary_text, field_str, nested_text, print_json, reaction_emoji, unwrap_update_v2,
+    SocialCounts,
 };
 use super::urn::extract_activity_urn;
 
@@ -82,12 +82,10 @@ fn my_post_time_label(update: &Value) -> String {
 }
 
 fn print_my_post_metrics(update: &Value) {
+    let c = SocialCounts::of(update);
     println!(
         "    views: {}  reactions: {}  comments: {}  reposts: {}",
-        social_count(update, "numViews"),
-        social_count(update, "numLikes"),
-        social_count(update, "numComments"),
-        social_count(update, "numShares"),
+        c.views, c.likes, c.comments, c.shares,
     );
 }
 

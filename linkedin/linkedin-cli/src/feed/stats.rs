@@ -6,7 +6,7 @@ use crate::error::CliResult;
 use crate::session::load_session_client;
 use crate::util::truncate_with_ellipsis;
 
-use super::helpers::{commentary_text, print_json, social_count, unwrap_update_v2};
+use super::helpers::{commentary_text, print_json, unwrap_update_v2, SocialCounts};
 
 pub async fn cmd_feed_stats(raw_json: bool) -> CliResult<()> {
     const POST_COUNT: u32 = 20;
@@ -176,11 +176,12 @@ fn format_rate(rate: Option<f64>) -> String {
 
 fn extract_post_stat(item: &Value) -> PostStat {
     let update = unwrap_update_v2(item);
+    let counts = SocialCounts::of(update);
     PostStat {
-        views: social_count(update, "numViews"),
-        likes: social_count(update, "numLikes"),
-        comments: social_count(update, "numComments"),
-        shares: social_count(update, "numShares"),
+        views: counts.views,
+        likes: counts.likes,
+        comments: counts.comments,
+        shares: counts.shares,
         preview: commentary_text(update).to_string(),
     }
 }

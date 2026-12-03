@@ -42,14 +42,35 @@ pub(super) fn actor_name(update: &Value) -> &str {
     nested_text(update, &["actor", "name", "text"]).unwrap_or("(unknown author)")
 }
 
-/// Read a `socialDetail.totalSocialActivityCounts.<key>` count.
-pub(super) fn social_count(update: &Value, key: &str) -> u64 {
-    update
-        .get("socialDetail")
-        .and_then(|s| s.get("totalSocialActivityCounts"))
-        .and_then(|c| c.get(key))
-        .and_then(|n| n.as_u64())
-        .unwrap_or(0)
+/// Engagement counts from `socialDetail.totalSocialActivityCounts`.
+/// A missing object or field reads as 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct SocialCounts {
+    pub views: u64,
+    pub likes: u64,
+    pub comments: u64,
+    pub shares: u64,
+}
+
+impl SocialCounts {
+    /// Read all four counts in one walk of the update.
+    pub(super) fn of(update: &Value) -> Self {
+        let counts = update
+            .get("socialDetail")
+            .and_then(|s| s.get("totalSocialActivityCounts"));
+        let read = |key| {
+            counts
+                .and_then(|c| c.get(key))
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+        };
+        Self {
+            views: read("numViews"),
+            likes: read("numLikes"),
+            comments: read("numComments"),
+            shares: read("numShares"),
+        }
+    }
 }
 
 /// Map reaction type strings to compact display labels.

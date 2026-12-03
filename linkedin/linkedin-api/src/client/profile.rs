@@ -70,21 +70,23 @@ impl LinkedInClient {
         let restli_id = restli_encode_string(public_id);
         let variables = format!("({}:{})", var_name, restli_id);
         let params = graphql_params(&variables, query_id, "ProfilesByMemberIdentity");
-        let raw = self.graphql_get(&params).await?;
-        let collection = unwrap_graphql(&raw, "identityDashProfilesByMemberIdentity")?;
-        collection
-            .get("elements")
-            .and_then(|e| e.as_array())
-            .and_then(|arr| arr.first())
-            .cloned()
-            .ok_or_else(|| Error::Api {
-                status: 0,
-                body: format!(
-                    "unexpected GraphQL response shape (missing elements[0] in identityDashProfilesByMemberIdentity): {}",
-                    serde_json::to_string(&raw).unwrap_or_default()
-                ),
+        let mut raw = self.graphql_get(&params).await?;
+        if let Some(first) =
+            raw.pointer_mut("/data/identityDashProfilesByMemberIdentity/elements/0")
+        {
+            return Ok(first.take());
+        }
+        // Error path only: report a missing envelope key with the usual
+        // unwrap_graphql message before falling back to the elements[0] one.
+        unwrap_graphql(raw.clone(), "identityDashProfilesByMemberIdentity")?;
+        Err(Error::Api {
+            status: 0,
+            body: format!(
+                "unexpected GraphQL response shape (missing elements[0] in identityDashProfilesByMemberIdentity): {}",
+                serde_json::to_string(&raw).unwrap_or_default()
+            ),
             correlation_id: None,
-            })
+        })
     }
 
     /// Fetch the authenticated user's own profile (`/voyager/api/me`).

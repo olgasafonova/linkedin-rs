@@ -173,7 +173,7 @@ impl LinkedInClient {
 
         let base_url: url::Url = BASE_URL.parse().unwrap();
         for (name, value) in cookies {
-            if name == "JSESSIONID" || name == "li_at" {
+            if is_session_cookie(name) {
                 continue;
             }
             if !is_valid_cookie_name(name) {
@@ -183,15 +183,9 @@ impl LinkedInClient {
                 // attributes into the Set-Cookie string.
                 continue;
             }
-            let cookie_str = if value.contains(';') || value.contains(',') || value.contains(' ') {
-                format!(
-                    "{}=\"{}\"; Domain=.linkedin.com; Path=/; Secure",
-                    name, value
-                )
-            } else {
-                format!("{}={}; Domain=.linkedin.com; Path=/; Secure", name, value)
-            };
-            client.cookie_jar.add_cookie_str(&cookie_str, &base_url);
+            client
+                .cookie_jar
+                .add_cookie_str(&browser_cookie_str(name, value), &base_url);
         }
         Ok(client)
     }
@@ -625,6 +619,23 @@ fn is_valid_cookie_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// `JSESSIONID` and `li_at` are set by [`LinkedInClient::build`]; a browser
+/// cookies file must not add them a second time.
+fn is_session_cookie(name: &str) -> bool {
+    matches!(name, "JSESSIONID" | "li_at")
+}
+
+/// Build the Set-Cookie string for one browser cookie. Values containing
+/// `;`, `,` or a space are wrapped in double quotes.
+fn browser_cookie_str(name: &str, value: &str) -> String {
+    const ATTRS: &str = "Domain=.linkedin.com; Path=/; Secure";
+    if value.contains([';', ',', ' ']) {
+        format!("{name}=\"{value}\"; {ATTRS}")
+    } else {
+        format!("{name}={value}; {ATTRS}")
+    }
 }
 
 fn generate_jsessionid() -> String {

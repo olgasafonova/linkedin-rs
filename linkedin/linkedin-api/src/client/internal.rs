@@ -56,19 +56,31 @@ pub(super) fn restli_encode_string(s: &str) -> String {
 }
 
 /// Unwrap the standard GraphQL response envelope: `data.{data_key}`.
-pub(super) fn unwrap_graphql(raw: &Value, data_key: &str) -> Result<Value, Error> {
-    raw.get("data")
-        .and_then(|d| d.get(data_key))
-        .cloned()
-        .ok_or_else(|| Error::Api {
-            status: 0,
-            body: format!(
-                "unexpected GraphQL response shape (missing data.{}): {}",
-                data_key,
-                serde_json::to_string(raw).unwrap_or_default()
-            ),
-            correlation_id: None,
-        })
+///
+/// Takes the response by value and moves the payload out, so a large page
+/// is never deep-copied.
+pub(super) fn unwrap_graphql(mut raw: Value, data_key: &str) -> Result<Value, Error> {
+    if let Some(payload) = raw.get_mut("data").and_then(|d| d.get_mut(data_key)) {
+        return Ok(payload.take());
+    }
+    Err(Error::Api {
+        status: 0,
+        body: format!(
+            "unexpected GraphQL response shape (missing data.{}): {}",
+            data_key,
+            serde_json::to_string(&raw).unwrap_or_default()
+        ),
+        correlation_id: None,
+    })
+}
+
+/// Move a JSON array out of `value[key]`, or return an empty `Vec` when the
+/// key is missing or not an array.
+pub(super) fn take_array(value: &mut Value, key: &str) -> Vec<Value> {
+    match value.get_mut(key).map(Value::take) {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    }
 }
 
 /// Check a GraphQL JSON response for a top-level `errors` array.
@@ -163,5 +175,28 @@ mod tests {
     #[test]
     fn restli_encode_mixed() {
         assert_eq!(restli_encode_string("O'Brien"), "O%27Brien");
+    }
+
+    #[test]
+    fn unwrap_graphql_moves_payload_out() {
+        let raw = serde_json::json!({"data": {"k": {"elements": [1, 2]}}});
+        let got = unwrap_graphql(raw, "k").unwrap();
+        assert_eq!(got, serde_json::json!({"elements": [1, 2]}));
+    }
+
+    #[test]
+    fn unwrap_graphql_missing_key_is_error_with_body() {
+        let raw = serde_json::json!({"data": {"other": 1}});
+        let err = unwrap_graphql(raw, "k").unwrap_err().to_string();
+        assert!(err.contains("missing data.k"), "{err}");
+        assert!(err.contains("\"other\""), "{err}");
+    }
+
+    #[test]
+    fn take_array_handles_missing_and_non_array() {
+        let mut v = serde_json::json!({"a": [1], "b": "x"});
+        assert_eq!(take_array(&mut v, "a"), vec![serde_json::json!(1)]);
+        assert!(take_array(&mut v, "b").is_empty());
+        assert!(take_array(&mut v, "missing").is_empty());
     }
 }

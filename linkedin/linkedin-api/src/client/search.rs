@@ -15,7 +15,8 @@ impl LinkedInClient {
         start: u32,
         count: u32,
     ) -> Result<Value, Error> {
-        self.cluster_search(keywords, start, count, "PEOPLE").await
+        self.cluster_search(&cluster_variables(keywords, start, count, "PEOPLE"))
+            .await
     }
 
     /// Search for content/posts by keywords.
@@ -25,30 +26,21 @@ impl LinkedInClient {
         start: u32,
         count: u32,
     ) -> Result<Value, Error> {
-        self.cluster_search(keywords, start, count, "CONTENT").await
+        self.cluster_search(&cluster_variables(keywords, start, count, "CONTENT"))
+            .await
     }
 
     /// Shared GraphQL search across `PEOPLE` and `CONTENT` result types.
     /// Both share the `searchDashClustersByAll` finder; only the
     /// `resultType` enum value differs.
-    async fn cluster_search(
-        &self,
-        keywords: &str,
-        start: u32,
-        count: u32,
-        result_type: &str,
-    ) -> Result<Value, Error> {
-        let restli_keywords = restli_encode_string(keywords);
-        let variables = format!(
-            "(count:{count},origin:GLOBAL_SEARCH_HEADER,query:(flagshipSearchIntent:SEARCH_SRP,keywords:{restli_keywords},queryParameters:(resultType:List({result_type}))),start:{start})"
-        );
+    async fn cluster_search(&self, variables: &str) -> Result<Value, Error> {
         let params = graphql_params(
-            &variables,
+            variables,
             "voyagerSearchDashClusters.fae19421cdd51a7cd735e0b7d7b32e0f",
             "SearchClusterCollection",
         );
         let raw = self.graphql_get(&params).await?;
-        unwrap_graphql(&raw, "searchDashClustersByAll")
+        unwrap_graphql(raw, "searchDashClustersByAll")
     }
 
     /// Search for jobs by keywords. Uses the dedicated
@@ -70,6 +62,14 @@ impl LinkedInClient {
             "JobCardsByJobSearch",
         );
         let raw = self.graphql_get(&params).await?;
-        unwrap_graphql(&raw, "jobsDashJobCardsByJobSearch")
+        unwrap_graphql(raw, "jobsDashJobCardsByJobSearch")
     }
+}
+
+/// Rest.li `variables` for the `searchDashClustersByAll` finder.
+fn cluster_variables(keywords: &str, start: u32, count: u32, result_type: &str) -> String {
+    let restli_keywords = restli_encode_string(keywords);
+    format!(
+        "(count:{count},origin:GLOBAL_SEARCH_HEADER,query:(flagshipSearchIntent:SEARCH_SRP,keywords:{restli_keywords},queryParameters:(resultType:List({result_type}))),start:{start})"
+    )
 }

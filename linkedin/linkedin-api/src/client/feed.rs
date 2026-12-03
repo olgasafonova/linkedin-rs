@@ -9,7 +9,8 @@ use crate::error::Error;
 use crate::urn::{ActivityUrn, ProfileUrn, SocialDetailUrn};
 
 use super::internal::{
-    check_graphql_errors, check_response, graphql_params, restli_encode_string, unwrap_graphql,
+    check_graphql_errors, check_response, graphql_params, restli_encode_string, take_array,
+    unwrap_graphql,
 };
 use super::{GraphqlExtras, GraphqlMutation, LinkedInClient, API_PREFIX, BASE_URL};
 
@@ -117,7 +118,7 @@ impl LinkedInClient {
             "SocialDashCommentsBySocialDetail",
         );
         let raw = self.graphql_get(&params).await?;
-        unwrap_graphql(&raw, "socialDashCommentsBySocialDetail")
+        unwrap_graphql(raw, "socialDashCommentsBySocialDetail")
     }
 
     /// Fetch the authenticated user's own posts with engagement metrics.
@@ -207,18 +208,13 @@ impl LinkedInClient {
             count, start, encoded_urn
         );
         let result = self.graphql_get(&params).await?;
-        let page = unwrap_graphql(&result, "socialDashReactionsByReactionType")?;
+        let mut page = unwrap_graphql(result, "socialDashReactionsByReactionType")?;
 
         let total = page
             .get("paging")
             .and_then(|p| p.get("total"))
             .and_then(|t| t.as_u64());
-        let elements = page
-            .get("elements")
-            .and_then(|e| e.as_array())
-            .cloned()
-            .unwrap_or_default();
-        Ok((elements, total))
+        Ok((take_array(&mut page, "elements"), total))
     }
 
     /// React to a post or activity with a specific reaction type.

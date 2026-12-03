@@ -10,7 +10,7 @@ use crate::util::truncate_with_ellipsis;
 
 use super::cache::load_feed_cache;
 use super::helpers::{
-    actor_name, commentary_text, field_str, nested_text, print_json, social_count, unwrap_update_v2,
+    actor_name, commentary_text, field_str, nested_text, print_json, unwrap_update_v2, SocialCounts,
 };
 use linkedin_api::feed_extract::{
     extract_article_info, extract_media_type_label, extract_media_urls,
@@ -116,11 +116,10 @@ fn print_full_media(update: &Value) {
 
 fn print_full_footer(item: &Value, update: &Value) {
     println!();
+    let c = SocialCounts::of(update);
     println!(
         "likes: {}  comments: {}  shares: {}",
-        social_count(update, "numLikes"),
-        social_count(update, "numComments"),
-        social_count(update, "numShares"),
+        c.likes, c.comments, c.shares,
     );
     let entity_urn = field_str(item, "entityUrn");
     let activity_urn = extract_activity_urn(entity_urn).unwrap_or_default();
