@@ -1,7 +1,8 @@
-//! `feed comments` and `feed view-comment` commands.
+//! `feed comments`, `feed view-comment` and `feed replies` commands.
 
+use linkedin_api::client::{next_reply_cursor, LinkedInClient};
 use linkedin_api::urn::CommentRef;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::error::{CliError, CliResult};
 use crate::session::load_session_client;
@@ -39,13 +40,7 @@ pub async fn cmd_feed_comments(index: usize, count: u32, raw_json: bool) -> CliR
 }
 
 pub async fn cmd_feed_view_comment(reference: &str, raw_json: bool) -> CliResult<()> {
-    let comment = CommentRef::parse(reference).ok_or_else(|| {
-        CliError::Input(format!(
-            "not a comment URN or comment link: {reference:?} \
-             (expected urn:li:fsd_comment:(...), urn:li:comment:(...), \
-             or a URL with a commentUrn parameter)"
-        ))
-    })?;
+    let comment = parse_comment_ref(reference)?;
 
     let (client, _path) = load_session_client()?;
     let value = client.get_single_comment(&comment).await?;
@@ -59,6 +54,79 @@ pub async fn cmd_feed_view_comment(reference: &str, raw_json: bool) -> CliResult
         None => println!("(comment not found: {})", comment.comment_urn()),
     }
     Ok(())
+}
+
+/// Replies fetched per request. The live check on 03-12-2026 used 10.
+const REPLY_PAGE_SIZE: u32 = 10;
+
+pub async fn cmd_feed_replies(reference: &str, count: u32, raw_json: bool) -> CliResult<()> {
+    let comment = parse_comment_ref(reference)?;
+
+    let (client, _path) = load_session_client()?;
+    let (replies, next_cursor) = fetch_replies(&client, &comment, count).await?;
+
+    if raw_json {
+        return print_json(&json!({ "elements": replies, "nextCursor": next_cursor }));
+    }
+    if replies.is_empty() {
+        println!("(no replies)");
+        return Ok(());
+    }
+    println!("Replies to {}:", comment.comment_urn());
+    println!("---");
+    for (i, reply) in replies.iter().enumerate() {
+        print_comment(i + 1, reply);
+    }
+    if next_cursor.is_some() {
+        println!("(more replies exist; raise --count to see them)");
+    }
+    Ok(())
+}
+
+/// Page through replies oldest first, one request at a time, until `count`
+/// replies are collected or LinkedIn reports no next page. Returns the
+/// replies and the cursor for whatever is left.
+async fn fetch_replies(
+    client: &LinkedInClient,
+    comment: &CommentRef,
+    count: u32,
+) -> CliResult<(Vec<Value>, Option<String>)> {
+    let mut replies = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let remaining = count.saturating_sub(replies.len() as u32);
+        if remaining == 0 {
+            return Ok((replies, cursor));
+        }
+        let page_size = remaining.min(REPLY_PAGE_SIZE);
+        let mut page = client
+            .get_comment_replies(comment, page_size, cursor.as_deref())
+            .await?;
+        cursor = next_reply_cursor(&page).map(str::to_string);
+        let elements = take_elements(&mut page);
+        let page_was_empty = elements.is_empty();
+        replies.extend(elements.into_iter().take(remaining as usize));
+        if cursor.is_none() || page_was_empty {
+            return Ok((replies, cursor));
+        }
+    }
+}
+
+fn take_elements(page: &mut Value) -> Vec<Value> {
+    match page.get_mut("elements").map(Value::take) {
+        Some(Value::Array(items)) => items,
+        _ => Vec::new(),
+    }
+}
+
+fn parse_comment_ref(reference: &str) -> CliResult<CommentRef> {
+    CommentRef::parse(reference).ok_or_else(|| {
+        CliError::Input(format!(
+            "not a comment URN or comment link: {reference:?} \
+             (expected urn:li:fsd_comment:(...), urn:li:comment:(...), \
+             or a URL with a commentUrn parameter)"
+        ))
+    })
 }
 
 fn first_element(value: &Value) -> Option<&Value> {

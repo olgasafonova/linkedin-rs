@@ -26,6 +26,7 @@ mod options;
 mod profile;
 mod search;
 
+pub use feed::next_reply_cursor;
 pub use messaging::ConversationCategory;
 pub use options::ClientOptions;
 
