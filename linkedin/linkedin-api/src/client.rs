@@ -39,6 +39,7 @@ use serde_json::Value;
 use tokio::sync::{Mutex, OnceCell};
 
 use crate::auth::Session;
+use crate::cookie::BrowserCookie;
 use crate::error::Error;
 
 /// Maximum number of automatic retries for retriable errors (429, 5xx).
@@ -172,20 +173,14 @@ impl LinkedInClient {
         let client = Self::build(&device_id, &jsessionid, li_at, ClientOptions::from_env())?;
 
         let base_url: url::Url = BASE_URL.parse().unwrap();
-        for (name, value) in cookies {
-            if is_session_cookie(name) {
-                continue;
-            }
-            if !is_valid_cookie_name(name) {
-                // Reject names with control chars, whitespace, or cookie-attribute
-                // separators (`;`, `=`, `,`, etc.). A malformed name in an
-                // untrusted cookies file could otherwise inject extra
-                // attributes into the Set-Cookie string.
-                continue;
-            }
+        let importable = cookies
+            .iter()
+            .map(|(name, value)| BrowserCookie { name, value })
+            .filter(BrowserCookie::is_importable);
+        for cookie in importable {
             client
                 .cookie_jar
-                .add_cookie_str(&browser_cookie_str(name, value), &base_url);
+                .add_cookie_str(&cookie.set_cookie_str(), &base_url);
         }
         Ok(client)
     }
@@ -607,37 +602,6 @@ fn graphql_retry_delay(attempt: u32) -> Duration {
     Duration::from_millis(ms.min(MAX_BACKOFF_MS))
 }
 
-/// Validate a cookie name against a conservative whitelist.
-///
-/// Accepts only `[A-Za-z0-9_-]+`. Real LinkedIn cookies use this character
-/// set; the stricter rule than RFC 6265 keeps us from accepting names with
-/// punctuation that could change meaning if the cookies file is ever sourced
-/// from a less trusted location (semicolons split attributes, equals signs
-/// split name/value, control characters could inject CRLF).
-fn is_valid_cookie_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-/// `JSESSIONID` and `li_at` are set by [`LinkedInClient::build`]; a browser
-/// cookies file must not add them a second time.
-fn is_session_cookie(name: &str) -> bool {
-    matches!(name, "JSESSIONID" | "li_at")
-}
-
-/// Build the Set-Cookie string for one browser cookie. Values containing
-/// `;`, `,` or a space are wrapped in double quotes.
-fn browser_cookie_str(name: &str, value: &str) -> String {
-    const ATTRS: &str = "Domain=.linkedin.com; Path=/; Secure";
-    if value.contains([';', ',', ' ']) {
-        format!("{name}=\"{value}\"; {ATTRS}")
-    } else {
-        format!("{name}={value}; {ATTRS}")
-    }
-}
-
 fn generate_jsessionid() -> String {
     use rand::RngExt;
     let mut rng = rand::rng();
@@ -916,44 +880,18 @@ mod tests {
     }
 
     #[test]
-    fn cookie_name_accepts_real_linkedin_names() {
-        for name in [
-            "bcookie",
-            "bscookie",
-            "lidc",
-            "li_gc",
-            "li_mc",
-            "li_sugr",
-            "JSESSIONID",
-            "UserMatchHistory",
-            "li-x-li-token-12",
-        ] {
-            assert!(is_valid_cookie_name(name), "must accept: {name}");
-        }
-    }
+    fn browser_cookies_skip_values_with_quotes() {
+        use reqwest::cookie::CookieStore;
 
-    #[test]
-    fn cookie_name_rejects_injection_attempts() {
-        let rejected = [
-            "",
-            "bad name",
-            "bad;Path=/",
-            "bad=value",
-            "bad,more",
-            "bad\nname",
-            "bad\rname",
-            "bad\tname",
-            "li_at\0",
-            "name.with.dots",
-            "name/slash",
-            "name\"quote",
-        ];
-        for name in rejected {
-            assert!(
-                !is_valid_cookie_name(name),
-                "must reject: {:?}",
-                name.escape_debug().to_string()
-            );
-        }
+        let cookies = std::collections::HashMap::from([
+            ("good".to_string(), "plain".to_string()),
+            ("evil".to_string(), "a\"; Domain=x".to_string()),
+        ]);
+        let client = LinkedInClient::with_browser_cookies(&cookies).unwrap();
+        let url: url::Url = BASE_URL.parse().unwrap();
+        let header = client.cookie_jar.cookies(&url).unwrap();
+        let header = header.to_str().unwrap();
+        assert!(header.contains("good=plain"), "header: {header}");
+        assert!(!header.contains("evil"), "header: {header}");
     }
 }

@@ -13,6 +13,7 @@
 
 pub mod auth;
 pub mod client;
+mod cookie;
 pub mod error;
 pub mod feed_extract;
 pub mod models;
