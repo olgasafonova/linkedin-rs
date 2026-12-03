@@ -15,6 +15,7 @@
 //! Reference: `re/architecture_overview.md`, `re/device_fingerprinting.md`,
 //! `re/restli_protocol.md`, `re/auth_flow.md`.
 
+mod analytics;
 mod company;
 mod connections;
 mod events;
@@ -300,7 +301,33 @@ impl LinkedInClient {
     }
 
     /// Send a GET request to the Voyager GraphQL endpoint.
+    ///
+    /// Any entry in the response's `errors` array fails the call, even
+    /// when `data` came back too. See [`graphql_get_partial`](Self::graphql_get_partial)
+    /// for queries whose responses routinely carry errors from sub-parts.
     pub async fn graphql_get(&self, query_params: &str) -> Result<Value, Error> {
+        self.graphql_get_with(query_params, GraphqlErrorPolicy::Strict)
+            .await
+    }
+
+    /// Like [`graphql_get`](Self::graphql_get), but a response that carries
+    /// `data` is returned even when `errors` is non-empty.
+    ///
+    /// Some queries fail in parts the caller never reads (an upsell slot on
+    /// an analytics card, say) and report that in `errors` beside a full
+    /// `data` payload; the web client shows the data regardless. A response
+    /// with errors and no `data` still fails, and transient errors are
+    /// still retried.
+    pub async fn graphql_get_partial(&self, query_params: &str) -> Result<Value, Error> {
+        self.graphql_get_with(query_params, GraphqlErrorPolicy::AllowPartial)
+            .await
+    }
+
+    async fn graphql_get_with(
+        &self,
+        query_params: &str,
+        policy: GraphqlErrorPolicy,
+    ) -> Result<Value, Error> {
         let url = format!("{}{}graphql?{}", BASE_URL, API_PREFIX, query_params);
         let mut attempt = 0u32;
         loop {
@@ -325,6 +352,9 @@ impl LinkedInClient {
                     );
                     tokio::time::sleep(delay).await;
                     attempt += 1;
+                }
+                Err(_) if policy == GraphqlErrorPolicy::AllowPartial && has_graphql_data(&json) => {
+                    return Ok(json)
                 }
                 Err(e) => return Err(e),
             }
@@ -565,6 +595,20 @@ async fn decode_graphql_post_success(resp: reqwest::Response) -> GraphqlPostResu
     }
 }
 
+/// Whether a failed GraphQL GET may still hand back its `data`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GraphqlErrorPolicy {
+    Strict,
+    AllowPartial,
+}
+
+/// True when the response's `data` object holds at least one non-null value.
+fn has_graphql_data(json: &Value) -> bool {
+    json.get("data")
+        .and_then(Value::as_object)
+        .is_some_and(|data| data.values().any(|v| !v.is_null()))
+}
+
 async fn decode_graphql_post_error(resp: reqwest::Response) -> GraphqlPostResult {
     let status_code = resp.status().as_u16();
     let correlation_id = crate::error::extract_correlation_id(resp.headers());
@@ -737,6 +781,24 @@ fn parse_retry_after_http_date(header: &str) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn has_graphql_data_needs_a_non_null_payload() {
+        // Shape of the 03-12-2026 analytics response: data plus errors.
+        let partial = serde_json::json!({
+            "data": {"premiumDashAnalyticsViewByAnalyticsEntity": {"elements": []}},
+            "errors": [{"message": "Unexpected error looking up data in BATCH_GET response."}]
+        });
+        assert!(has_graphql_data(&partial));
+        for empty in [
+            serde_json::json!({"errors": [{"message": "x"}]}),
+            serde_json::json!({"data": null}),
+            serde_json::json!({"data": {}}),
+            serde_json::json!({"data": {"k": null}}),
+        ] {
+            assert!(!has_graphql_data(&empty), "{empty}");
+        }
+    }
 
     #[test]
     fn jsessionid_format() {

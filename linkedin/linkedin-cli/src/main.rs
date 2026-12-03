@@ -11,6 +11,7 @@ mod graphql_print;
 mod messages;
 mod notifications;
 mod profile;
+mod profile_appearances;
 mod profile_posts;
 mod profile_urn_cache;
 mod search;
@@ -101,6 +102,9 @@ async fn dispatch_profile(action: ProfileAction) {
             exit_on_err(cmd_profile_visit(&public_id, json).await)
         }
         ProfileAction::Viewers { json } => exit_on_err(cmd_profile_viewers(json).await),
+        ProfileAction::Appearances { json } => {
+            exit_on_err(profile_appearances::cmd_profile_appearances(json).await)
+        }
         ProfileAction::Audit { json } => exit_on_err(cmd_profile_audit(json).await),
         ProfileAction::Posts {
             public_id,

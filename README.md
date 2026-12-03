@@ -19,6 +19,7 @@ The CLI (`linkedin-cli`) exposes 45 subcommands across 11 domains:
 | `profile view <id>` | View a profile by public identifier (vanity URL slug) |
 | `profile visit <id>` | Visit a profile (registers in "who viewed my profile") |
 | `profile viewers` | Show who viewed your profile |
+| `profile appearances` | Show how often your profile appeared: all appearances, search appearances, change over the period, and where you appeared |
 | `profile audit` | Audit your profile for staleness and missing sections |
 | `profile posts <id>` | List recent posts by a member (most-recent first); `--with-first-comment` also surfaces URLs from the post author's own first comment (LinkedIn's link-in-first-comment pattern), skipping posts that report zero comments. Caches the slug-to-URN lookup on disk |
 | **Feed** | |
@@ -184,6 +185,9 @@ li profile visit john-doe-123
 
 # Who viewed your profile
 li profile viewers
+
+# How often your profile appeared, and where (posts, comments, search, ...)
+li profile appearances
 
 # Audit your profile for staleness
 li profile audit
