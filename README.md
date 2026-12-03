@@ -20,7 +20,7 @@ The CLI (`linkedin-cli`) exposes 45 subcommands across 11 domains:
 | `profile visit <id>` | Visit a profile (registers in "who viewed my profile") |
 | `profile viewers` | Show who viewed your profile |
 | `profile audit` | Audit your profile for staleness and missing sections |
-| `profile posts <id>` | List recent posts by a member (most-recent first); `--with-first-comment` also surfaces URLs from the post author's own first comment (LinkedIn's link-in-first-comment pattern) |
+| `profile posts <id>` | List recent posts by a member (most-recent first); `--with-first-comment` also surfaces URLs from the post author's own first comment (LinkedIn's link-in-first-comment pattern), skipping posts that report zero comments. Caches the slug-to-URN lookup on disk |
 | **Feed** | |
 | `feed list` | List feed updates (paginated); filter with `--author` or `--keyword` |
 | `feed read <n>` | Show full post details for item N from the last `feed list` |
@@ -126,7 +126,23 @@ li auth status
 li auth status --local
 ```
 
-The session is stored locally at `~/.config/linkedin-cli/session.json`.
+The session is stored in your platform's data directory:
+`~/Library/Application Support/linkedin/session.json` on macOS,
+`~/.local/share/linkedin/session.json` on Linux.
+
+Two more files can sit next to it:
+
+- `browser_cookies.json`: your full set of browser cookies, as a JSON object
+  of name to value. When it exists, the CLI uses it instead of
+  `session.json`. Set `LINKEDIN_COOKIES_FILE` to read it from another path.
+  The CLI never looks for it in the current directory. Cookies with
+  malformed names, or values containing `"` or control characters, are
+  skipped.
+- `profile_urns.json`: the slug-to-URN cache `profile posts` keeps, so a
+  repeat run for the same member skips 1 to 4 lookup requests. An entry is
+  dropped when its URN gets an HTTP 404. `messages send` and
+  `connections invite` never use it, because a slug can change owners.
+  Delete the file at any time to clear it.
 
 ### Routing through a proxy
 
@@ -175,7 +191,8 @@ li profile posts john-doe-123 --count 20
 
 # Include first-comment URLs. Useful when an author drops the article link
 # in their post's first comment (a common workaround for LinkedIn's downrank
-# on posts with external links in the body).
+# on posts with external links in the body). Posts that report zero
+# comments make no extra request.
 li profile posts john-doe-123 --count 20 --with-first-comment --json
 ```
 
@@ -411,14 +428,14 @@ Every request includes a set of headers that mimic the Android app: `User-Agent`
 - **TLS fingerprint mismatch**: The library uses rustls, not Chrome/BoringSSL. LinkedIn may detect this difference. Switching to `boring-tls` (BoringSSL bindings for reqwest) would improve fingerprint fidelity. See `re/tls_configuration.md`.
 - **Query ID brittleness**: GraphQL (Dash) endpoints use hardcoded `queryId` values extracted from the APK. These may change with app updates, requiring re-extraction.
 - **Write operations**: Posting, commenting, messaging, and connection requests hit LinkedIn's live systems. These may trigger additional validation, CAPTCHA challenges, or rate limiting that read-only operations do not.
-- **Rate limiting**: LinkedIn actively detects automated access. Excessive requests can lead to CAPTCHA challenges or account restrictions. No built-in rate limiter is provided -- callers should throttle themselves.
+- **Rate limiting**: LinkedIn actively detects automated access. Excessive requests can lead to CAPTCHA challenges or account restrictions. The client sends requests one at a time, at least 1 second apart (`DEFAULT_MIN_REQUEST_INTERVAL_MS`), but scripts that run many commands back to back can still trip LinkedIn's limits.
 - **No real-time messaging**: The current implementation uses request/response only. LinkedIn's real-time messaging system (long-poll / SSE) is documented but not implemented.
 
 ## Security
 
-- **Tokens and credentials** are stored in `secrets/` which is gitignored. Never commit cookies, session files, or captured API responses.
+- **Tokens and credentials** live in the session directory above, outside the repo. The repo's `secrets/` folder is gitignored for local captures. Never commit cookies, session files, or captured API responses.
 - **PII scan** before any push to remote. Captured responses often contain names, emails, profile URLs, and other personal data.
-- **Session files** at `~/.config/linkedin-cli/session.json` contain your `li_at` cookie. Protect this file as you would a password.
+- **Session files** (`session.json`, and `browser_cookies.json` if you use one) contain your `li_at` cookie. The CLI writes `session.json` readable only by you (mode 0600). It only reads `browser_cookies.json`, so set that file's permissions yourself (`chmod 600`). Protect this file as you would a password.
 - **Never commit** APK files, decompiled output, or raw API responses.
 
 ## Project Structure
