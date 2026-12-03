@@ -148,6 +148,78 @@ pass_through_urn! {
     SocialDetailUrn
 }
 
+/// One comment, addressed the way the `SocialDashCommentsBySingleComment`
+/// finder wants it: the `fsd_comment` URN plus the URN of the post it
+/// belongs to.
+///
+/// Build one with [`CommentRef::parse`] from any of the forms LinkedIn
+/// hands out:
+///
+/// - `urn:li:fsd_comment:(<comment-id>,urn:li:ugcPost:<post-id>)`
+/// - `urn:li:comment:(ugcPost:<post-id>,<comment-id>)`
+/// - a "Copy link to comment" URL carrying a `dashCommentUrn` or
+///   `commentUrn` query parameter
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentRef {
+    comment_urn: String,
+    thread_urn: String,
+}
+
+impl CommentRef {
+    /// Parse a comment URN or comment link. Returns `None` for anything
+    /// that does not name both a comment id and its post.
+    pub fn parse(input: &str) -> Option<Self> {
+        let input = input.trim();
+        if input.starts_with("urn:li:") {
+            return Self::from_urn(input);
+        }
+        Self::from_url(&url::Url::parse(input).ok()?)
+    }
+
+    /// The `urn:li:fsd_comment:(...)` URN.
+    pub fn comment_urn(&self) -> &str {
+        &self.comment_urn
+    }
+
+    /// The post the comment belongs to, e.g. `urn:li:ugcPost:<id>`.
+    pub fn thread_urn(&self) -> &str {
+        &self.thread_urn
+    }
+
+    /// Split either URN form into (comment id, post URN), then validate.
+    /// `fsd_comment` puts the id first and carries a full post URN;
+    /// the legacy `comment` form puts a short post reference first.
+    fn from_urn(urn: &str) -> Option<Self> {
+        let (comment_id, thread) = match urn.strip_prefix("urn:li:fsd_comment:(") {
+            Some(rest) => {
+                let (id, thread) = rest.strip_suffix(')')?.split_once(',')?;
+                (id, thread.to_string())
+            }
+            None => {
+                let rest = urn.strip_prefix("urn:li:comment:(")?.strip_suffix(')')?;
+                let (thread, id) = rest.split_once(',')?;
+                (id, format!("urn:li:{thread}"))
+            }
+        };
+        let valid_id = !comment_id.is_empty() && comment_id.bytes().all(|b| b.is_ascii_digit());
+        let valid_thread = thread.len() > "urn:li:".len() && thread.starts_with("urn:li:");
+        (valid_id && valid_thread).then(|| Self {
+            comment_urn: format!("urn:li:fsd_comment:({comment_id},{thread})"),
+            thread_urn: thread,
+        })
+    }
+
+    /// Read the comment URN from a comment link's query string, preferring
+    /// `dashCommentUrn` (already the `fsd_comment` form).
+    fn from_url(url: &url::Url) -> Option<Self> {
+        ["dashCommentUrn", "commentUrn"].iter().find_map(|key| {
+            url.query_pairs()
+                .find(|(k, _)| k == key)
+                .and_then(|(_, urn)| Self::from_urn(&urn))
+        })
+    }
+}
+
 /// Pull an activity URN out of a URL like
 /// `/feed/update/urn:li:activity:7312345/?...` (URL- or percent-encoded).
 pub fn extract_activity_urn_from_url(url: &str) -> Option<String> {
@@ -427,5 +499,63 @@ mod tests {
         let a: ActivityUrn = "urn:li:activity:1".into();
         let b: ActivityUrn = String::from("urn:li:activity:1").into();
         assert_eq!(a, b);
+    }
+
+    const FSD_COMMENT: &str =
+        "urn:li:fsd_comment:(7524038155793207296,urn:li:ugcPost:7524034133598289920)";
+    const POST: &str = "urn:li:ugcPost:7524034133598289920";
+
+    fn assert_gustav_comment(parsed: Option<CommentRef>) {
+        let parsed = parsed.expect("must parse");
+        assert_eq!(parsed.comment_urn(), FSD_COMMENT);
+        assert_eq!(parsed.thread_urn(), POST);
+    }
+
+    #[test]
+    fn comment_ref_parses_fsd_comment_urn() {
+        assert_gustav_comment(CommentRef::parse(FSD_COMMENT));
+    }
+
+    #[test]
+    fn comment_ref_converts_legacy_comment_urn() {
+        assert_gustav_comment(CommentRef::parse(
+            "urn:li:comment:(ugcPost:7524034133598289920,7524038155793207296)",
+        ));
+    }
+
+    #[test]
+    fn comment_ref_reads_permalink_dash_comment_urn() {
+        // Shape copied from a live `permalink` field (03-12-2026).
+        let url = "https://www.linkedin.com/feed/update/urn:li:ugcPost:7524034133598289920\
+                   ?commentUrn=urn%3Ali%3Acomment%3A%28ugcPost%3A7524034133598289920%2C7524038155793207296%29\
+                   &dashCommentUrn=urn%3Ali%3Afsd_comment%3A%287524038155793207296%2Curn%3Ali%3AugcPost%3A7524034133598289920%29";
+        assert_gustav_comment(CommentRef::parse(url));
+    }
+
+    #[test]
+    fn comment_ref_falls_back_to_comment_urn_param() {
+        let url = "https://www.linkedin.com/feed/update/urn:li:ugcPost:7524034133598289920\
+                   ?commentUrn=urn%3Ali%3Acomment%3A%28ugcPost%3A7524034133598289920%2C7524038155793207296%29";
+        assert_gustav_comment(CommentRef::parse(url));
+    }
+
+    #[test]
+    fn comment_ref_trims_whitespace() {
+        assert_gustav_comment(CommentRef::parse(&format!("  {FSD_COMMENT}\n")));
+    }
+
+    #[test]
+    fn comment_ref_rejects_non_comment_input() {
+        for bad in [
+            "",
+            "urn:li:activity:7524034173418774529",
+            "urn:li:fsd_comment:(abc,urn:li:ugcPost:1)",
+            "urn:li:fsd_comment:(123,ugcPost:1)",
+            "urn:li:comment:(ugcPost:1)",
+            "https://www.linkedin.com/feed/update/urn:li:ugcPost:1/",
+            "not a url",
+        ] {
+            assert_eq!(CommentRef::parse(bad), None, "input: {bad:?}");
+        }
     }
 }

@@ -138,6 +138,20 @@ pub enum FeedAction {
         #[arg(long)]
         json: bool,
     },
+    /// Show one comment by its URN or "Copy link to comment" URL
+    ///
+    /// Accepts `urn:li:fsd_comment:(...)`, `urn:li:comment:(...)`, or a
+    /// comment link (`.../feed/update/...?commentUrn=...`). The post is
+    /// read from the comment reference itself.
+    #[command(name = "view-comment")]
+    ViewComment {
+        /// Comment URN or comment link
+        comment: String,
+
+        /// Output raw JSON instead of human-readable format
+        #[arg(long)]
+        json: bool,
+    },
     /// Show full post details for item N from the last `feed list`
     Read {
         /// 1-based index from the most recent `feed list` output
