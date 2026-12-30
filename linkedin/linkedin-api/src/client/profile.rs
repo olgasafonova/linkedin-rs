@@ -5,7 +5,7 @@ use serde_json::Value;
 use crate::error::{EndpointOutcome, Error, ProfileResolutionFailure, ResolutionAttempt};
 use crate::urn::ProfileUrn;
 
-use super::internal::{graphql_params, restli_encode_string, unwrap_graphql};
+use super::internal::{check_graphql_errors, graphql_params, restli_encode_string, unwrap_graphql};
 use super::{LinkedInClient, BASE_URL};
 
 /// Endpoint labels used in [`ResolutionAttempt`] records. Kept short and
@@ -38,6 +38,10 @@ impl std::fmt::Display for Slug<'_> {
 
 impl LinkedInClient {
     /// Fetch a user's full profile by public identifier (vanity URL slug).
+    ///
+    /// The profile is returned even when LinkedIn reports errors from a
+    /// sub-part of it, as it does for the signed-in member's own profile.
+    /// That sub-part is then incomplete. See `re/profile_fields.md`.
     pub async fn get_profile(&self, public_id: &str) -> Result<Value, Error> {
         self.profile_query_first(
             public_id,
@@ -60,7 +64,8 @@ impl LinkedInClient {
 
     /// Shared GraphQL profile query that takes a single string variable
     /// (`memberIdentity` for plain reads, `vanityName` for visits) and
-    /// returns the first element of the resulting collection.
+    /// returns the first element of the resulting collection. The choice
+    /// between profile and error is made in [`first_profile`].
     async fn profile_query_first(
         &self,
         public_id: &str,
@@ -70,23 +75,7 @@ impl LinkedInClient {
         let restli_id = restli_encode_string(public_id);
         let variables = format!("({}:{})", var_name, restli_id);
         let params = graphql_params(&variables, query_id, "ProfilesByMemberIdentity");
-        let mut raw = self.graphql_get(&params).await?;
-        if let Some(first) =
-            raw.pointer_mut("/data/identityDashProfilesByMemberIdentity/elements/0")
-        {
-            return Ok(first.take());
-        }
-        // Error path only: report a missing envelope key with the usual
-        // unwrap_graphql message before falling back to the elements[0] one.
-        unwrap_graphql(raw.clone(), "identityDashProfilesByMemberIdentity")?;
-        Err(Error::Api {
-            status: 0,
-            body: format!(
-                "unexpected GraphQL response shape (missing elements[0] in identityDashProfilesByMemberIdentity): {}",
-                serde_json::to_string(&raw).unwrap_or_default()
-            ),
-            correlation_id: None,
-        })
+        first_profile(self.graphql_get_partial(&params).await?)
     }
 
     /// Fetch the authenticated user's own profile (`/voyager/api/me`).
@@ -371,6 +360,36 @@ impl LinkedInClient {
     }
 }
 
+/// Take the first profile out of a raw `ProfilesByMemberIdentity` answer.
+///
+/// For the signed-in member LinkedIn sends the whole profile beside errors
+/// from its `profileProjects` part, so errors alone don't fail the lookup.
+/// Beside errors, though, only an element with an `entityUrn` counts as a
+/// profile. Otherwise the GraphQL errors are returned: a "no element" error
+/// (status 0) would read as an empty answer in [`EndpointOutcome`], and the
+/// resolver could then report a failed lookup as "not found".
+fn first_profile(mut raw: Value) -> Result<Value, Error> {
+    let graphql_errors = check_graphql_errors(&raw);
+    let first = raw
+        .pointer_mut("/data/identityDashProfilesByMemberIdentity/elements/0")
+        .filter(|first| graphql_errors.is_ok() || first["entityUrn"].is_string());
+    if let Some(first) = first {
+        return Ok(first.take());
+    }
+    graphql_errors?;
+    // Error path only: report a missing envelope key with the usual
+    // unwrap_graphql message before falling back to the elements[0] one.
+    unwrap_graphql(raw.clone(), "identityDashProfilesByMemberIdentity")?;
+    Err(Error::Api {
+        status: 0,
+        body: format!(
+            "unexpected GraphQL response shape (missing elements[0] in identityDashProfilesByMemberIdentity): {}",
+            serde_json::to_string(&raw).unwrap_or_default()
+        ),
+        correlation_id: None,
+    })
+}
+
 /// Record one failed resolver step, or bail out of the whole resolver.
 ///
 /// Returns `Err` only for errors that are facts about the *session* rather
@@ -492,253 +511,4 @@ fn extract_profile_urn_from_preload_html(html: &str, slug: Slug<'_>) -> Option<S
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn preload_extractor_finds_target_urn() {
-        let html = r#"
-        <code>
-        {&quot;data&quot;:{&quot;identityProfile&quot;:[{
-        &quot;firstName&quot;:&quot;Test&quot;,
-        &quot;lastName&quot;:&quot;Viewer&quot;,
-        &quot;dashEntityUrn&quot;:&quot;urn:li:fsd_profile:ACoAAA111VIEWER&quot;,
-        &quot;publicIdentifier&quot;:&quot;test-viewer&quot;
-        }]}}
-        ...lots of unrelated bytes...
-        {&quot;target&quot;:{
-        &quot;entityUrn&quot;:&quot;urn:li:fsd_profile:ACoAAA222TARGET&quot;,
-        &quot;emailRequired&quot;:false,
-        &quot;publicIdentifier&quot;:&quot;target-user&quot;
-        }}
-        </code>"#;
-
-        let urn = extract_profile_urn_from_preload_html(html, Slug("target-user")).unwrap();
-        assert_eq!(urn, "urn:li:fsd_profile:ACoAAA222TARGET");
-    }
-
-    #[test]
-    fn preload_extractor_picks_correct_urn_when_viewer_listed_first() {
-        let html = r#"&quot;entityUrn&quot;:&quot;urn:li:fsd_profile:VIEWER&quot;,&quot;publicIdentifier&quot;:&quot;me&quot;,...later...&quot;entityUrn&quot;:&quot;urn:li:fsd_profile:TARGET&quot;,&quot;publicIdentifier&quot;:&quot;target-slug&quot;"#;
-        let urn = extract_profile_urn_from_preload_html(html, Slug("target-slug")).unwrap();
-        assert_eq!(urn, "urn:li:fsd_profile:TARGET");
-    }
-
-    #[test]
-    fn preload_extractor_returns_none_when_slug_absent() {
-        let html = r#"&quot;publicIdentifier&quot;:&quot;someone-else&quot;"#;
-        assert!(extract_profile_urn_from_preload_html(html, Slug("missing")).is_none());
-    }
-
-    // ----- resolution failure classification -----
-
-    fn attempt(endpoint: &'static str, outcome: EndpointOutcome) -> ResolutionAttempt {
-        ResolutionAttempt { endpoint, outcome }
-    }
-
-    /// The shape of a slug nobody has ever heard of: clean absence everywhere.
-    fn all_absent() -> Vec<ResolutionAttempt> {
-        vec![
-            attempt(ENDPOINT_MINIPROFILE, EndpointOutcome::Empty),
-            attempt(ENDPOINT_REST_PROFILE, EndpointOutcome::Status(404)),
-            attempt(ENDPOINT_GRAPHQL, EndpointOutcome::Empty),
-            attempt(ENDPOINT_PRELOAD, EndpointOutcome::Empty),
-        ]
-    }
-
-    #[test]
-    fn classify_all_absent_is_not_found() {
-        assert_eq!(
-            classify_resolution_failure(&all_absent(), Some(false)),
-            ProfileResolutionFailure::NotFound
-        );
-    }
-
-    #[test]
-    fn classify_unknown_self_identity_still_reports_not_found() {
-        // `None` (self slug unknown) must not block the not-found verdict.
-        assert_eq!(
-            classify_resolution_failure(&all_absent(), None),
-            ProfileResolutionFailure::NotFound
-        );
-    }
-
-    #[test]
-    fn classify_any_429_is_rate_limited() {
-        let mut attempts = all_absent();
-        attempts[1].outcome = EndpointOutcome::Status(429);
-        assert_eq!(
-            classify_resolution_failure(&attempts, Some(false)),
-            ProfileResolutionFailure::RateLimited
-        );
-    }
-
-    #[test]
-    fn classify_999_challenge_is_rate_limited() {
-        // 999 is LinkedIn's bot-challenge status: back off and retry later,
-        // exactly the RateLimited recovery, and nothing about the slug.
-        let mut attempts = all_absent();
-        attempts[2].outcome = EndpointOutcome::Status(999);
-        assert_eq!(
-            classify_resolution_failure(&attempts, Some(false)),
-            ProfileResolutionFailure::RateLimited
-        );
-    }
-
-    #[test]
-    fn classify_self_slug_outranks_rate_limit() {
-        // Both signals present. Waiting out the 429 would never help, so the
-        // self-slug verdict has to win.
-        let mut attempts = all_absent();
-        attempts[0].outcome = EndpointOutcome::Status(429);
-        assert_eq!(
-            classify_resolution_failure(&attempts, Some(true)),
-            ProfileResolutionFailure::SelfSlugUnsupported
-        );
-    }
-
-    #[test]
-    fn classify_self_slug_on_clean_absence() {
-        assert_eq!(
-            classify_resolution_failure(&all_absent(), Some(true)),
-            ProfileResolutionFailure::SelfSlugUnsupported
-        );
-    }
-
-    #[test]
-    fn classify_odd_status_is_inconclusive_not_not_found() {
-        // A 403 (block/captcha) or a 5xx is not evidence the profile is
-        // missing, so it must not be laundered into NotFound.
-        for status in [403u16, 500] {
-            let mut attempts = all_absent();
-            attempts[3].outcome = EndpointOutcome::Status(status);
-            assert_eq!(
-                classify_resolution_failure(&attempts, Some(false)),
-                ProfileResolutionFailure::Inconclusive,
-                "status {status} must stay inconclusive"
-            );
-        }
-    }
-
-    #[test]
-    fn classify_transport_failure_is_inconclusive() {
-        let mut attempts = all_absent();
-        attempts[0].outcome = EndpointOutcome::Transport("connection reset".to_string());
-        assert_eq!(
-            classify_resolution_failure(&attempts, Some(false)),
-            ProfileResolutionFailure::Inconclusive
-        );
-    }
-
-    #[test]
-    fn classify_no_attempts_is_inconclusive() {
-        assert_eq!(
-            classify_resolution_failure(&[], None),
-            ProfileResolutionFailure::Inconclusive
-        );
-    }
-
-    #[test]
-    fn synthesised_empty_error_maps_to_empty_outcome() {
-        let err = no_urn_in_payload(ENDPOINT_GRAPHQL, Slug("someone"));
-        assert_eq!(EndpointOutcome::from_error(&err), EndpointOutcome::Empty);
-    }
-
-    #[test]
-    fn http_status_error_maps_to_status_outcome() {
-        let err = Error::Api {
-            status: 429,
-            body: "too many requests".to_string(),
-            correlation_id: None,
-        };
-        assert_eq!(
-            EndpointOutcome::from_error(&err),
-            EndpointOutcome::Status(429)
-        );
-    }
-
-    #[test]
-    fn record_attempt_bails_out_on_auth_error() {
-        let mut attempts = Vec::new();
-        let result = record_attempt(
-            &mut attempts,
-            ENDPOINT_MINIPROFILE,
-            Error::Auth("session expired".to_string()),
-        );
-        assert!(result.is_err(), "auth errors must short-circuit");
-        assert!(
-            attempts.is_empty(),
-            "an auth failure is not an endpoint verdict about the slug"
-        );
-    }
-
-    #[test]
-    fn record_attempt_collects_non_auth_error() {
-        let mut attempts = Vec::new();
-        record_attempt(
-            &mut attempts,
-            ENDPOINT_REST_PROFILE,
-            Error::Api {
-                status: 404,
-                body: String::new(),
-                correlation_id: None,
-            },
-        )
-        .expect("non-auth errors must be collected, not propagated");
-        assert_eq!(attempts.len(), 1);
-        assert_eq!(attempts[0].endpoint, ENDPOINT_REST_PROFILE);
-        assert_eq!(attempts[0].outcome, EndpointOutcome::Status(404));
-    }
-
-    // ----- self-slug identity -----
-
-    #[test]
-    fn extract_self_public_id_reads_mini_profile() {
-        let me = serde_json::json!({
-            "miniProfile": { "publicIdentifier": "jane-doe-42" }
-        });
-        assert_eq!(extract_self_public_id(&me), Some("jane-doe-42".to_string()));
-    }
-
-    #[test]
-    fn extract_self_public_id_rejects_missing_and_empty() {
-        assert!(extract_self_public_id(&serde_json::json!({})).is_none());
-        assert!(extract_self_public_id(
-            &serde_json::json!({ "miniProfile": { "publicIdentifier": "" } })
-        )
-        .is_none());
-    }
-
-    #[test]
-    fn slug_is_self_is_unknown_until_seeded() {
-        let client = LinkedInClient::new().expect("client creation must succeed");
-        assert_eq!(client.slug_is_self(Slug("olgasafonova")), None);
-        assert!(client.known_self_public_id().is_none());
-    }
-
-    #[test]
-    fn slug_is_self_matches_case_insensitively_once_seeded() {
-        let client = LinkedInClient::new().expect("client creation must succeed");
-        assert!(client.set_self_public_id("olgasafonova"));
-        assert_eq!(client.slug_is_self(Slug("OlgaSafonova")), Some(true));
-        assert_eq!(client.slug_is_self(Slug("eric-vyacheslav")), Some(false));
-    }
-
-    #[test]
-    fn set_self_public_id_is_first_writer_wins() {
-        let client = LinkedInClient::new().expect("client creation must succeed");
-        assert!(client.set_self_public_id("first"));
-        assert!(!client.set_self_public_id("second"));
-        assert_eq!(client.known_self_public_id(), Some("first"));
-    }
-
-    #[test]
-    fn preload_extractor_returns_none_when_no_urn_in_window() {
-        let big_padding = "x".repeat(2000);
-        let html = format!(
-            "&quot;entityUrn&quot;:&quot;urn:li:fsd_profile:TARGET&quot; {} &quot;publicIdentifier&quot;:&quot;jomar&quot;",
-            big_padding
-        );
-        assert!(extract_profile_urn_from_preload_html(&html, Slug("jomar")).is_none());
-    }
-}
+mod tests;
