@@ -23,13 +23,26 @@ pub struct FeedListOptions<'a> {
     pub raw_json: bool,
 }
 
+impl FeedListOptions<'_> {
+    /// True when a filter decides which posts are printed. `--json` prints the
+    /// whole page and ignores the filters.
+    fn is_filtered(&self) -> bool {
+        !self.raw_json && (self.author_filter.is_some() || self.keyword_filter.is_some())
+    }
+}
+
+/// A post and the number it is listed under.
+type NumberedPost<'a> = (usize, &'a Value);
+
 /// Handle `feed list [--count N] [--start N] [--json]`.
 pub async fn cmd_feed_list(opts: FeedListOptions<'_>) -> CliResult<()> {
     let (client, _path) = load_session_client()?;
 
     let value = client.get_feed(opts.start, opts.count).await?;
 
-    if let Err(e) = save_feed_cache(&value, opts.start) {
+    let posts = listed_posts(&value, &opts);
+    let shown = shown_numbers(&posts, &opts);
+    if let Err(e) = save_feed_cache(&value, opts.start, shown.as_deref()) {
         eprintln!("warning: failed to cache feed: {e}");
     }
 
@@ -47,23 +60,36 @@ pub async fn cmd_feed_list(opts: FeedListOptions<'_>) -> CliResult<()> {
         return Ok(());
     }
 
-    let author_lower = opts.author_filter.map(str::to_lowercase);
-    let keyword_lower = opts.keyword_filter.map(str::to_lowercase);
-
-    let mut shown = 0;
-    for (i, element) in feed.elements.iter().enumerate() {
-        if !feed_item_passes_filters(element, author_lower.as_deref(), keyword_lower.as_deref()) {
-            continue;
-        }
-        shown += 1;
-        print_feed_item(opts.start as usize + i + 1, element);
-        println!();
-    }
-
-    if shown == 0 {
+    if posts.is_empty() {
         println!("(no matching feed items)");
     }
+    for (number, post) in posts {
+        print_feed_item(number, post);
+        println!();
+    }
     Ok(())
+}
+
+/// The posts of a page that pass the filters, with the numbers they are listed
+/// under. Both the printed list and the numbers in the cache come from here.
+fn listed_posts<'a>(page: &'a Value, opts: &FeedListOptions<'_>) -> Vec<NumberedPost<'a>> {
+    let author_lower = opts.author_filter.map(str::to_lowercase);
+    let keyword_lower = opts.keyword_filter.map(str::to_lowercase);
+    let first_number = opts.start as usize + 1;
+    let posts = page.get("elements").and_then(Value::as_array);
+    (first_number..)
+        .zip(posts.into_iter().flatten())
+        .filter(|(_, post)| {
+            feed_item_passes_filters(post, author_lower.as_deref(), keyword_lower.as_deref())
+        })
+        .collect()
+}
+
+/// The numbers to record in the cache: those of the printed posts when a
+/// filter is active, `None` when the whole page is printed.
+fn shown_numbers(posts: &[NumberedPost<'_>], opts: &FeedListOptions<'_>) -> Option<Vec<usize>> {
+    opts.is_filtered()
+        .then(|| posts.iter().map(|(number, _)| *number).collect())
 }
 
 fn print_feed_list_header(
@@ -126,4 +152,88 @@ fn print_feed_item(index: usize, item: &Value) {
         print!("    ");
     }
     println!("likes: {}  comments: {}", likes, comments);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::cache::{feed_cache_content, feed_element_at};
+    use super::*;
+    use serde_json::json;
+
+    fn post(id: &str, author: &str, text: &str) -> Value {
+        json!({
+            "id": id,
+            "actor": {"name": {"text": author}},
+            "commentary": {"text": {"text": text}},
+        })
+    }
+
+    /// Posts 11 to 14 of a made-up feed.
+    fn page() -> Value {
+        json!({"elements": [
+            post("eleventh", "Alice Example", "Green tea"),
+            post("twelfth", "Bob Example", "Black tea"),
+            post("thirteenth", "Alice Example", "Coffee"),
+            post("fourteenth", "Carol Example", "Green paint"),
+        ]})
+    }
+
+    fn options<'a>(author: Option<&'a str>, keyword: Option<&'a str>) -> FeedListOptions<'a> {
+        FeedListOptions {
+            start: 10,
+            count: 4,
+            author_filter: author,
+            keyword_filter: keyword,
+            raw_json: false,
+        }
+    }
+
+    /// The cache file `feed list` writes for [`page`] with these options.
+    fn cache_after(opts: &FeedListOptions<'_>) -> Value {
+        let page = page();
+        let shown = shown_numbers(&listed_posts(&page, opts), opts);
+        feed_cache_content(&page, opts.start, shown.as_deref())
+    }
+
+    #[test]
+    fn number_from_a_filtered_list_picks_the_post_that_shows_it() {
+        let cache = cache_after(&options(Some("alice"), None));
+        assert_eq!(feed_element_at(&cache, 11).unwrap()["id"], "eleventh");
+        assert_eq!(feed_element_at(&cache, 13).unwrap()["id"], "thirteenth");
+    }
+
+    #[test]
+    fn number_of_a_hidden_post_is_refused_with_the_shown_numbers() {
+        for (author, keyword, shown) in [
+            (Some("alice"), None, "shows 11 and 13"),
+            (None, Some("GREEN"), "shows 11 and 14"),
+            (Some("alice"), Some("green"), "shows 11"),
+            (
+                Some("nobody"),
+                None,
+                "was empty: its filter matched nothing",
+            ),
+        ] {
+            let cache = cache_after(&options(author, keyword));
+            let err = feed_element_at(&cache, 12).unwrap_err();
+            assert!(matches!(err, CliError::Input(_)), "got {err:?}");
+            assert_eq!(
+                err.to_string(),
+                format!("number 12 is out of range (last feed list {shown})")
+            );
+        }
+    }
+
+    #[test]
+    fn whole_page_on_screen_keeps_all_numbers_and_adds_no_key() {
+        let json_with_filter = FeedListOptions {
+            raw_json: true,
+            ..options(Some("alice"), None)
+        };
+        for opts in [options(None, None), json_with_filter] {
+            let cache = cache_after(&opts);
+            assert!(cache.get("liListShown").is_none());
+            assert_eq!(feed_element_at(&cache, 12).unwrap()["id"], "twelfth");
+        }
+    }
 }

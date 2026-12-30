@@ -67,4 +67,29 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_post_the_filter_hid_is_no_target() {
+        let posts: Vec<Value> = (11..=20)
+            .map(|n| json!({"entityUrn": format!("urn:li:activity:{n}")}))
+            .collect();
+        let cache = json!({"liListStart": 10, "liListShown": [13, 17], "elements": posts});
+
+        for number in [13, 17] {
+            assert_eq!(
+                listed_post_urn(&cache, number).unwrap().as_str(),
+                format!("urn:li:activity:{number}")
+            );
+        }
+        for number in [14, 3, 21] {
+            assert_eq!(
+                listed_post_urn(&cache, number)
+                    .map_err(|e| e.to_string())
+                    .map(|urn| urn.as_str().to_string()),
+                Err(format!(
+                    "number {number} is out of range (last feed list shows 13 and 17)"
+                ))
+            );
+        }
+    }
 }
