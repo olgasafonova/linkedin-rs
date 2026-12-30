@@ -5,9 +5,7 @@ use serde_json::Value;
 use crate::error::{EndpointOutcome, Error, ProfileResolutionFailure, ResolutionAttempt};
 use crate::urn::ProfileUrn;
 
-use super::internal::{
-    check_graphql_errors, follow_graphql_path, graphql_params, restli_encode_string, unwrap_graphql,
-};
+use super::internal::{check_graphql_errors, graphql_params, restli_encode_string, unwrap_graphql};
 use super::{LinkedInClient, BASE_URL};
 
 /// Endpoint labels used in [`ResolutionAttempt`] records. Kept short and
@@ -398,6 +396,16 @@ fn failed_unread_part(answer: &Value, error: &Value) -> Option<&'static str> {
     follow_graphql_path(answer, &path[..depth])?
         .is_object()
         .then_some(part)
+}
+
+/// Follow the `path` of a GraphQL error, field names and list positions,
+/// into the answer's `data`.
+fn follow_graphql_path<'a>(answer: &'a Value, path: &[Value]) -> Option<&'a Value> {
+    path.iter()
+        .try_fold(&answer["data"], |node, step| match step.as_u64() {
+            Some(position) => node.get(usize::try_from(position).ok()?),
+            None => node.get(step.as_str()?),
+        })
 }
 
 /// Take the first profile out of a raw `ProfilesByMemberIdentity` answer.
