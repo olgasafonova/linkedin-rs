@@ -180,7 +180,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    const URN: &str = "urn:li:fsd_profile:ACoAABpLDuABLmUpSFZrGfEsqx1VaxQDgNOqQL8";
+    const URN: &str = "urn:li:fsd_profile:ACoAAA111";
 
     /// A cache path no other test uses, under the system temp directory.
     fn scratch_path() -> PathBuf {

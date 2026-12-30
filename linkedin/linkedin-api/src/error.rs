@@ -411,9 +411,9 @@ mod tests {
 
     #[test]
     fn sanitize_strips_member_urn() {
-        let raw = r#"{"message":"viewer urn:li:fsd_profile:ACoAAAJqB-cBb1234 not allowed"}"#;
+        let raw = r#"{"message":"viewer urn:li:fsd_profile:ACoAAA1-b not allowed"}"#;
         let out = sanitize_body(raw);
-        assert!(!out.contains("ACoAAAJqB-cBb1234"), "got: {out}");
+        assert!(!out.contains("ACoAAA1-b"), "got: {out}");
         assert!(out.contains("urn:li:fsd_profile:[…]"), "got: {out}");
     }
 
@@ -476,12 +476,12 @@ mod tests {
     fn display_for_api_uses_sanitized_body() {
         let err = Error::Api {
             status: 403,
-            body: "blocked viewer urn:li:fsd_profile:ACoAAAJqB-cBb1234".to_string(),
+            body: "blocked viewer urn:li:fsd_profile:ACoAAA1-b".to_string(),
             correlation_id: None,
         };
         let rendered = format!("{err}");
         assert!(rendered.starts_with("API error (HTTP 403)"));
-        assert!(!rendered.contains("ACoAAAJqB-cBb1234"), "got: {rendered}");
+        assert!(!rendered.contains("ACoAAA1-b"), "got: {rendered}");
         assert!(rendered.contains("[…]"), "got: {rendered}");
         // No correlation ID → no `request_id=…` segment.
         assert!(!rendered.contains("request_id"), "got: {rendered}");
@@ -608,10 +608,10 @@ mod tests {
     #[test]
     fn transport_outcome_display_is_sanitized() {
         let outcome = EndpointOutcome::Transport(
-            "error sending request for urn:li:fsd_profile:ACoAAAJqB-cBb1234".to_string(),
+            "error sending request for urn:li:fsd_profile:ACoAAA1-b".to_string(),
         );
         let rendered = outcome.to_string();
-        assert!(!rendered.contains("ACoAAAJqB-cBb1234"), "got: {rendered}");
+        assert!(!rendered.contains("ACoAAA1-b"), "got: {rendered}");
         assert!(rendered.contains("[…]"), "got: {rendered}");
     }
 
