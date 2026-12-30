@@ -2,7 +2,7 @@
 //! `feed reactions --from-list`.
 
 use crate::error::{CliError, CliResult};
-use crate::list_cache::{row_by_number, with_list_start};
+use crate::list_cache::{row_by_number, with_list_start, with_shown_numbers};
 use serde_json::Value;
 
 fn feed_cache_path() -> CliResult<std::path::PathBuf> {
@@ -11,14 +11,25 @@ fn feed_cache_path() -> CliResult<std::path::PathBuf> {
     Ok(data_dir.join("linkedin").join("last_feed.json"))
 }
 
-/// Save a feed page together with the `--start` it was fetched with.
-pub(super) fn save_feed_cache(value: &Value, start: u32) -> CliResult<()> {
+/// Copy a feed page for the cache, recording the `--start` it was fetched with
+/// and, for a filtered list, the numbers of the posts that were printed.
+/// `shown` is `None` when the whole page was printed.
+pub(super) fn feed_cache_content(value: &Value, start: u32, shown: Option<&[usize]>) -> Value {
+    let cached = with_list_start(value, start);
+    match shown {
+        Some(numbers) => with_shown_numbers(cached, numbers),
+        None => cached,
+    }
+}
+
+/// Save a feed page as described at [`feed_cache_content`].
+pub(super) fn save_feed_cache(value: &Value, start: u32, shown: Option<&[usize]>) -> CliResult<()> {
     let path = feed_cache_path()?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| CliError::Other(format!("failed to create cache dir: {e}")))?;
     }
-    let json = serde_json::to_string(&with_list_start(value, start))
+    let json = serde_json::to_string(&feed_cache_content(value, start, shown))
         .map_err(|e| CliError::Other(format!("failed to serialize feed cache: {e}")))?;
     std::fs::write(&path, json)
         .map_err(|e| CliError::Other(format!("failed to write feed cache: {e}")))?;
