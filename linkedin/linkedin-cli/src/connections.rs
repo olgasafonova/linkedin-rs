@@ -6,7 +6,7 @@ use linkedin_api::urn::{InvitationUrn, ProfileUrn};
 
 use crate::error::{CliError, CliResult};
 use crate::session::load_session_client;
-use crate::util::print_paging_header;
+use crate::util::{print_paging_header, require_yes, truncate_with_ellipsis};
 
 /// Options for `connections list`. Bundles the five-argument call into a
 /// single struct so callers don't have to keep parameters straight by
@@ -197,15 +197,38 @@ fn finalize_fetch_all(
     Ok(())
 }
 
-/// Handle `connections invite <public_id_or_urn> [--message "text"] [--json]`.
+/// Refuse to send one invitation without `--yes`. `who` is the person as the
+/// user knows them: the slug or URN they typed, or a name from a search.
+pub fn confirm_invite(who: &str, message: Option<&str>, confirmed: bool) -> CliResult<()> {
+    require_yes(
+        confirmed,
+        &format!(
+            "send a REAL CONNECTION REQUEST to {who} {}",
+            note_label(message)
+        ),
+    )
+}
+
+/// Say whether a note goes with an invitation, and how it starts.
+fn note_label(message: Option<&str>) -> String {
+    match message {
+        Some(text) => format!("with the note \"{}\"", truncate_with_ellipsis(text, 80)),
+        None => "without a note".to_string(),
+    }
+}
+
+/// Handle `connections invite <public_id_or_urn> [--message "text"] [--yes] [--json]`.
 ///
 /// Resolves the target to a profile URN if a public identifier is given,
 /// then sends a connection request via the normInvitations endpoint.
 pub async fn cmd_connections_invite(
     public_id_or_urn: &str,
     message: Option<&str>,
+    confirmed: bool,
     raw_json: bool,
 ) -> CliResult<()> {
+    confirm_invite(public_id_or_urn, message, confirmed)?;
+
     let (client, _path) = load_session_client()?;
     let profile_urn = resolve_invite_target(&client, public_id_or_urn).await?;
 
@@ -255,6 +278,31 @@ fn parse_batch_targets(raw: &str) -> Vec<String> {
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(|l| l.to_string())
         .collect()
+}
+
+/// The people a batch input list would invite. Refuses an empty list, and any
+/// other list without `--yes`.
+fn confirmed_batch_targets(
+    raw: &str,
+    message: Option<&str>,
+    confirmed: bool,
+) -> CliResult<Vec<String>> {
+    let targets = parse_batch_targets(raw);
+    if targets.is_empty() {
+        return Err(CliError::Other(
+            "no targets in input (every line was blank or a comment)".to_string(),
+        ));
+    }
+    let requests = match targets.len() {
+        1 => "1 REAL CONNECTION REQUEST".to_string(),
+        n => format!("{n} REAL CONNECTION REQUESTS"),
+    };
+    let names = truncate_with_ellipsis(&targets.join(", "), 200);
+    require_yes(
+        confirmed,
+        &format!("send {requests} ({names}) {}", note_label(message)),
+    )?;
+    Ok(targets)
 }
 
 /// Read a batch source: either a path on disk, or `-` for stdin.
@@ -313,26 +361,26 @@ async fn invite_one(
     }
 }
 
-/// Handle `connections invite-batch --from-file <path|->`.
+/// Options for `connections invite-batch`, bundled like
+/// `ConnectionsListOptions` so callers don't mix up the two flags.
+pub struct InviteBatchOptions<'a> {
+    pub from_file: &'a str,
+    pub message: Option<&'a str>,
+    pub pacing_ms: u64,
+    pub stop_on_error: bool,
+    pub confirmed: bool,
+}
+
+/// Handle `connections invite-batch --from-file <path|-> [--yes]`.
 ///
 /// Sends a connection invitation to each line of the input list with a
 /// configurable pacing delay between calls. Tab-separated status lines on
 /// stdout, errors on stderr. Returns Err only when stop_on_error is set
 /// and a per-line failure occurs; otherwise summarises with a final
 /// success/fail count.
-pub async fn cmd_connections_invite_batch(
-    from_file: &str,
-    message: Option<&str>,
-    pacing_ms: u64,
-    stop_on_error: bool,
-) -> CliResult<()> {
-    let raw = read_batch_input(from_file)?;
-    let targets = parse_batch_targets(&raw);
-    if targets.is_empty() {
-        return Err(CliError::Other(
-            "no targets in input (every line was blank or a comment)".to_string(),
-        ));
-    }
+pub async fn cmd_connections_invite_batch(opts: InviteBatchOptions<'_>) -> CliResult<()> {
+    let raw = read_batch_input(opts.from_file)?;
+    let targets = confirmed_batch_targets(&raw, opts.message, opts.confirmed)?;
 
     let (client, _path) = load_session_client()?;
     let total = targets.len();
@@ -340,11 +388,11 @@ pub async fn cmd_connections_invite_batch(
     let mut fail_count = 0usize;
 
     for (i, target) in targets.iter().enumerate() {
-        pace_between_rows(i, pacing_ms).await;
+        pace_between_rows(i, opts.pacing_ms).await;
 
-        match invite_one(&client, target, message).await {
+        match invite_one(&client, target, opts.message).await {
             BatchRowResult::Ok => ok_count += 1,
-            BatchRowResult::Fail(reason) if stop_on_error => {
+            BatchRowResult::Fail(reason) if opts.stop_on_error => {
                 return Err(CliError::Other(format!(
                     "stopped at #{} ({}): {}",
                     i + 1,
@@ -454,12 +502,31 @@ fn print_invitation_done(
     Ok(())
 }
 
-/// Handle `connections accept <invitation_id> --secret <shared_secret> [--json]`.
+/// Refuse to accept an invitation without `--yes`.
+fn confirm_accept(invitation_id: &str, confirmed: bool) -> CliResult<()> {
+    require_yes(
+        confirmed,
+        &format!("accept the invitation {invitation_id} and connect you with its sender"),
+    )
+}
+
+/// Refuse to withdraw an invitation without `--yes`.
+fn confirm_withdraw(invitation_id: &str, confirmed: bool) -> CliResult<()> {
+    require_yes(
+        confirmed,
+        &format!("withdraw your invitation {invitation_id}, which can't be undone"),
+    )
+}
+
+/// Handle `connections accept <invitation_id> --secret <shared_secret> [--yes] [--json]`.
 pub async fn cmd_connections_accept(
     invitation_id: &str,
     shared_secret: &str,
+    confirmed: bool,
     raw_json: bool,
 ) -> CliResult<()> {
+    confirm_accept(invitation_id, confirmed)?;
+
     let (client, _path) = load_session_client()?;
     let invitation_urn = InvitationUrn::from(build_invitation_urn(invitation_id));
     let value = client
@@ -468,8 +535,14 @@ pub async fn cmd_connections_accept(
     print_invitation_done(&value, "Invitation accepted", &invitation_urn, raw_json)
 }
 
-/// Handle `connections withdraw <invitation_id> [--json]`.
-pub async fn cmd_connections_withdraw(invitation_id: &str, raw_json: bool) -> CliResult<()> {
+/// Handle `connections withdraw <invitation_id> [--yes] [--json]`.
+pub async fn cmd_connections_withdraw(
+    invitation_id: &str,
+    confirmed: bool,
+    raw_json: bool,
+) -> CliResult<()> {
+    confirm_withdraw(invitation_id, confirmed)?;
+
     let (client, _path) = load_session_client()?;
     let invitation_urn = InvitationUrn::from(build_invitation_urn(invitation_id));
     let value = client.withdraw_invitation(&invitation_urn).await?;
@@ -651,6 +724,74 @@ slug-three
         assert_eq!(id, "7000000000000000001");
         assert_eq!(build_invitation_urn(id), view["invitationUrn"]);
         assert_eq!(sent_invitation_id(&serde_json::json!({})), None);
+    }
+
+    /// The message a command refuses with. It must be an input error (exit
+    /// code 4), like the older commands that take `--yes`.
+    fn refusal<T: std::fmt::Debug>(result: CliResult<T>) -> String {
+        let err = result.unwrap_err();
+        assert!(matches!(err, CliError::Input(_)), "got {err:?}");
+        err.to_string()
+    }
+
+    #[test]
+    fn invite_without_yes_names_the_person_and_the_note() {
+        assert_eq!(
+            refusal(confirm_invite("jane-doe", None, false)),
+            "this will send a REAL CONNECTION REQUEST to jane-doe without a note. \
+             Pass --yes to confirm."
+        );
+        assert_eq!(
+            refusal(confirm_invite("jane-doe", Some("Hi Jane"), false)),
+            "this will send a REAL CONNECTION REQUEST to jane-doe with the note \"Hi Jane\". \
+             Pass --yes to confirm."
+        );
+        assert!(confirm_invite("jane-doe", None, true).is_ok());
+    }
+
+    #[test]
+    fn invite_batch_without_yes_says_how_many_invitations_it_would_send() {
+        let list = "# meetup\njane-doe\n\njohn-roe\nurn:li:fsd_profile:ACoAAA111\n";
+        assert_eq!(
+            refusal(confirmed_batch_targets(list, Some("Hi"), false)),
+            "this will send 3 REAL CONNECTION REQUESTS \
+             (jane-doe, john-roe, urn:li:fsd_profile:ACoAAA111) with the note \"Hi\". \
+             Pass --yes to confirm."
+        );
+        assert_eq!(
+            refusal(confirmed_batch_targets("jane-doe", None, false)),
+            "this will send 1 REAL CONNECTION REQUEST (jane-doe) without a note. \
+             Pass --yes to confirm."
+        );
+        assert_eq!(confirmed_batch_targets(list, None, true).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn invite_batch_refuses_an_empty_list_with_and_without_yes() {
+        for confirmed in [true, false] {
+            assert_eq!(
+                confirmed_batch_targets("# nobody\n\n", None, confirmed)
+                    .unwrap_err()
+                    .to_string(),
+                "no targets in input (every line was blank or a comment)"
+            );
+        }
+    }
+
+    #[test]
+    fn accept_and_withdraw_without_yes_name_the_invitation() {
+        assert_eq!(
+            refusal(confirm_accept("7000000000000000001", false)),
+            "this will accept the invitation 7000000000000000001 and connect you with its \
+             sender. Pass --yes to confirm."
+        );
+        assert_eq!(
+            refusal(confirm_withdraw("7000000000000000001", false)),
+            "this will withdraw your invitation 7000000000000000001, which can't be undone. \
+             Pass --yes to confirm."
+        );
+        assert!(confirm_accept("7000000000000000001", true).is_ok());
+        assert!(confirm_withdraw("7000000000000000001", true).is_ok());
     }
 
     #[test]

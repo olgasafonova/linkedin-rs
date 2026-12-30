@@ -71,7 +71,7 @@ The CLI (`linkedin-cli`) exposes 45 subcommands across 11 domains:
 | **Shell** | |
 | `completions <shell>` | Generate shell completions (bash, zsh, fish, powershell, elvish) |
 
-Most list commands support `--count`, `--start` (or `--before` for cursor pagination), and `--json` for raw JSON output. `messages read <id>` walks the whole thread and shows the newest `--count` messages; `--before <epoch_ms>` limits it to messages delivered before that time. Write commands that have a visible side effect on others (`feed react`, `feed comment`, `feed post`, `messages send`, `messages reply`) require `--yes` to confirm.
+Most list commands support `--count`, `--start` (or `--before` for cursor pagination), and `--json` for raw JSON output. `messages read <id>` walks the whole thread and shows the newest `--count` messages; `--before <epoch_ms>` limits it to messages delivered before that time. Write commands that reach other people (`feed react`, `feed comment`, `feed post`, `messages send`, `messages reply`, `search react`, `search invite`, `connections invite`, `connections invite-batch`, `connections accept`, `connections withdraw`) require `--yes` to confirm. Without it they refuse; the `search` and `connections` commands also say what they would do and to whom.
 
 ## Installation
 
@@ -295,26 +295,26 @@ li connections list --all
 li connections list --keyword "product"
 
 # Send a connection request
-li connections invite john-doe-123
-li connections invite john-doe-123 --message "Met you at the conference"
+li connections invite john-doe-123 --yes
+li connections invite john-doe-123 --message "Met you at the conference" --yes
 
 # Batch invitations from a file (one public ID or fsd_profile URN per line;
 # also accepts stdin via --from-file -)
-li connections invite-batch --from-file invites.txt --message "Hi from the meetup"
+li connections invite-batch --from-file invites.txt --message "Hi from the meetup" --yes
 # Tune the throttle (default 2000ms between calls) or halt on the first failure
-li connections invite-batch --from-file invites.txt --pacing-ms 3000 --stop-on-error
+li connections invite-batch --from-file invites.txt --pacing-ms 3000 --stop-on-error --yes
 
 # List pending received invitations
 li connections invitations
 
 # Accept an invitation (get ID and secret from invitations --json)
-li connections accept 7312345678901234567 --secret abc123
+li connections accept 7312345678901234567 --secret abc123 --yes
 
 # List invitations you sent that are still pending
 li connections sent
 
 # Withdraw one of them (get the ID from connections sent)
-li connections withdraw 7312345678901234567
+li connections withdraw 7312345678901234567 --yes
 ```
 
 ### Search
@@ -330,13 +330,13 @@ li search jobs "senior backend engineer"
 li search posts "MCP server" --count 10
 
 # React to post #2 from the last search results
-li search react 2
+li search react 2 --yes
 
 # View profile #3 from the last people search
 li search view 3
 
 # Invite profile #4 from the last people search to connect
-li search invite 4 --message "Saw your post on observability"
+li search invite 4 --message "Saw your post on observability" --yes
 ```
 
 ### Company

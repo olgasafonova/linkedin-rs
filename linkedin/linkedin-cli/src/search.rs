@@ -1,14 +1,14 @@
 use serde_json::Value;
 
 use linkedin_api::models::SearchResponse;
-use linkedin_api::urn::extract_activity_urn;
+use linkedin_api::urn::{extract_activity_urn, ActivityUrn};
 
-use crate::connections::cmd_connections_invite;
+use crate::connections::{cmd_connections_invite, confirm_invite};
 use crate::error::{CliError, CliResult};
 use crate::list_cache::{row_by_number, with_list_start};
 use crate::profile::cmd_profile_view;
 use crate::session::load_session_client;
-use crate::util::{print_paging_header, truncate_with_ellipsis};
+use crate::util::{print_paging_header, require_yes, truncate_with_ellipsis};
 
 /// Handle `search people <keywords> [--count N] [--start N] [--json]`.
 ///
@@ -216,16 +216,6 @@ fn iter_cluster_items<'a>(
         .filter_map(move |wrapper| wrapper.get("item").and_then(|i| i.get(kind)))
 }
 
-/// Load the item of the last `cache_kind` search that was listed as `[index]`.
-fn nth_cached_item(cache_kind: &str, item_kind: &str, index: usize) -> CliResult<Value> {
-    search_item_at(
-        &load_search_cache(cache_kind)?,
-        item_kind,
-        index,
-        &format!("{cache_kind} search"),
-    )
-}
-
 /// Find the `item_kind` item of a cached search page that was listed as `[index]`.
 fn search_item_at(cache: &Value, item_kind: &str, index: usize, list: &str) -> CliResult<Value> {
     let resp = parse_search_response(cache)?;
@@ -233,13 +223,34 @@ fn search_item_at(cache: &Value, item_kind: &str, index: usize, list: &str) -> C
     row_by_number(cache, &items, index, list).map(|item| (*item).clone())
 }
 
-/// Activity URN of the post that was listed as `[index]` in the last posts search.
-fn resolve_search_post_urn(index: usize) -> CliResult<linkedin_api::urn::ActivityUrn> {
-    let sfu = nth_cached_item("posts", "searchFeedUpdate", index)?;
+/// Activity URN of the post that was listed as `[index]` in a cached posts
+/// search. Refuses to react to it without `--yes`.
+fn confirmed_post_urn(
+    cache: &Value,
+    index: usize,
+    reaction: &str,
+    confirmed: bool,
+) -> CliResult<ActivityUrn> {
+    let sfu = search_item_at(cache, "searchFeedUpdate", index, "posts search")?;
     let update = sfu.get("update").unwrap_or(&sfu);
-    activity_urn_from_update(update)
-        .map(linkedin_api::urn::ActivityUrn::from)
-        .ok_or_else(|| CliError::Other(format!("search result {} has no activity URN", index)))
+    let urn = activity_urn_from_update(update)
+        .ok_or_else(|| CliError::Other(format!("search result {} has no activity URN", index)))?;
+    require_yes(
+        confirmed,
+        &format!(
+            "place a REAL {reaction} reaction on the post by {} ({urn}), visible to its author",
+            post_author(update)
+        ),
+    )?;
+    Ok(ActivityUrn::from(urn))
+}
+
+/// Name of the member or page that wrote a post.
+fn post_author(update: &Value) -> &str {
+    update
+        .get("actor")
+        .and_then(|actor| text_field(actor, "name"))
+        .unwrap_or("(unknown)")
 }
 
 /// Extract an activity URN (`urn:li:activity:N`) from an update value.
@@ -274,7 +285,8 @@ fn coerce_activity_urn(s: &str) -> Option<String> {
 
 /// Profile slug of the person who was listed as `[index]` in the last people search.
 fn resolve_search_person_slug(index: usize) -> CliResult<String> {
-    let entity = nth_cached_item("people", "entityResult", index)?;
+    let cache = load_search_cache("people")?;
+    let entity = search_item_at(&cache, "entityResult", index, "people search")?;
     entity
         .get("navigationUrl")
         .and_then(|v| v.as_str())
@@ -333,10 +345,16 @@ pub async fn cmd_search_posts(
     Ok(())
 }
 
-/// Handle `search react <index> [--type LIKE] [--json]`.
-pub async fn cmd_search_react(index: usize, reaction_type: &str, raw_json: bool) -> CliResult<()> {
-    let activity_urn = resolve_search_post_urn(index)?;
+/// Handle `search react <index> [--type LIKE] [--yes] [--json]`.
+pub async fn cmd_search_react(
+    index: usize,
+    reaction_type: &str,
+    confirmed: bool,
+    raw_json: bool,
+) -> CliResult<()> {
     let rt_upper = reaction_type.to_uppercase();
+    let cache = load_search_cache("posts")?;
+    let activity_urn = confirmed_post_urn(&cache, index, &rt_upper, confirmed)?;
     let (client, _path) = load_session_client()?;
 
     eprintln!("Reacting to {} with {}...", activity_urn, rt_upper);
@@ -357,7 +375,7 @@ pub async fn cmd_search_view(index: usize, raw_json: bool) -> CliResult<()> {
     cmd_profile_view(&slug, raw_json, false).await
 }
 
-/// Handle `search invite <index> [--message ...] [--json]`.
+/// Handle `search invite <index> [--message ...] [--yes] [--json]`.
 ///
 /// Sends a connection invitation to the Nth person in the most recent
 /// `search people` results. Pulls the entity URN out of the cached search
@@ -368,15 +386,17 @@ pub async fn cmd_search_view(index: usize, raw_json: bool) -> CliResult<()> {
 pub async fn cmd_search_invite(
     index: usize,
     message: Option<&str>,
+    confirmed: bool,
     raw_json: bool,
 ) -> CliResult<()> {
-    let target = resolve_search_person_target(index)?;
+    let cache = load_search_cache("people")?;
+    let target = confirmed_person_target(&cache, index, message, confirmed)?;
     eprintln!(
         "Inviting {} via cached search result #{}",
         target.label(),
         index
     );
-    cmd_connections_invite(&target.invite_arg(), message, raw_json).await
+    cmd_connections_invite(&target.invite_arg(), message, confirmed, raw_json).await
 }
 
 /// Resolved target for a cached search result.
@@ -404,8 +424,21 @@ impl SearchPersonTarget {
     }
 }
 
-fn resolve_search_person_target(index: usize) -> CliResult<SearchPersonTarget> {
-    let entity = nth_cached_item("people", "entityResult", index)?;
+/// The person who was listed as `[index]` in a cached people search. Refuses
+/// to invite them without `--yes`.
+fn confirmed_person_target(
+    cache: &Value,
+    index: usize,
+    message: Option<&str>,
+    confirmed: bool,
+) -> CliResult<SearchPersonTarget> {
+    let target = search_person_target_at(cache, index)?;
+    confirm_invite(&target.label(), message, confirmed)?;
+    Ok(target)
+}
+
+fn search_person_target_at(cache: &Value, index: usize) -> CliResult<SearchPersonTarget> {
+    let entity = search_item_at(cache, "entityResult", index, "people search")?;
     let urn = profile_urn_from_entity(&entity);
     let slug = entity
         .get("navigationUrl")
@@ -440,12 +473,6 @@ fn profile_urn_from_entity(entity: &Value) -> Option<String> {
 /// Print a human-readable summary of a content search result.
 fn print_search_content(index: usize, sfu: &Value) {
     let update = sfu.get("update").unwrap_or(sfu);
-    let actor_name = update
-        .get("actor")
-        .and_then(|a| a.get("name"))
-        .and_then(|n| n.get("text"))
-        .and_then(|t| t.as_str())
-        .unwrap_or("(unknown)");
     let commentary = update
         .get("commentary")
         .and_then(|c| c.get("text"))
@@ -457,7 +484,7 @@ fn print_search_content(index: usize, sfu: &Value) {
     let activity_urn = activity_urn_from_update(update).unwrap_or_default();
     let permalink = sfu.get("permalink").and_then(|p| p.as_str()).unwrap_or("");
 
-    println!("[{}] {}", index, actor_name);
+    println!("[{}] {}", index, post_author(update));
     if !commentary_display.is_empty() {
         println!("    {}", commentary_display);
     }
@@ -525,6 +552,77 @@ mod tests {
             name: None,
         };
         assert_eq!(target.label(), "jane-doe");
+    }
+
+    /// A cached search page with one result, listed as `[6]`.
+    fn cache_with(item_kind: &str, item: Value) -> Value {
+        let response = json!({"elements": [{"items": [{"item": {item_kind: item}}]}]});
+        with_list_start(&response, 5)
+    }
+
+    /// The message a command refuses with. It must be an input error (exit
+    /// code 4), like the older commands that take `--yes`.
+    fn refusal<T>(result: CliResult<T>) -> String {
+        let Err(err) = result else {
+            panic!("the command was not refused");
+        };
+        assert!(matches!(err, CliError::Input(_)), "got {err:?}");
+        err.to_string()
+    }
+
+    #[test]
+    fn search_invite_without_yes_names_the_person() {
+        let cache = cache_with(
+            "entityResult",
+            json!({
+                "entityUrn": "urn:li:fsd_profile:ACoAAA111",
+                "navigationUrl": "https://www.linkedin.com/in/jane-doe?trk=x",
+                "title": {"text": "Jane Doe"}
+            }),
+        );
+        assert_eq!(
+            refusal(confirmed_person_target(&cache, 6, Some("Hi Jane"), false)),
+            "this will send a REAL CONNECTION REQUEST to Jane Doe (jane-doe) with the note \
+             \"Hi Jane\". Pass --yes to confirm."
+        );
+        let target = confirmed_person_target(&cache, 6, None, true).unwrap();
+        assert_eq!(target.invite_arg(), "urn:li:fsd_profile:ACoAAA111");
+    }
+
+    #[test]
+    fn search_react_without_yes_names_the_author_and_the_post() {
+        let cache = cache_with(
+            "searchFeedUpdate",
+            json!({"update": {
+                "actor": {"name": {"text": "Jane Doe"}},
+                "metadata": {"backendUrn": "urn:li:activity:7000000000000000001"}
+            }}),
+        );
+        assert_eq!(
+            refusal(confirmed_post_urn(&cache, 6, "PRAISE", false)),
+            "this will place a REAL PRAISE reaction on the post by Jane Doe \
+             (urn:li:activity:7000000000000000001), visible to its author. \
+             Pass --yes to confirm."
+        );
+        let urn = confirmed_post_urn(&cache, 6, "PRAISE", true).unwrap();
+        assert_eq!(urn.to_string(), "urn:li:activity:7000000000000000001");
+    }
+
+    /// A wrong number is reported as such, not as a missing `--yes`.
+    #[test]
+    fn search_actions_check_the_number_before_yes() {
+        let people = cache_with("entityResult", json!({}));
+        let posts = cache_with("searchFeedUpdate", json!({}));
+        for confirmed in [true, false] {
+            assert_eq!(
+                refusal(confirmed_person_target(&people, 1, None, confirmed)),
+                "number 1 is out of range (last people search shows 6 to 6)"
+            );
+            assert_eq!(
+                refusal(confirmed_post_urn(&posts, 1, "LIKE", confirmed)),
+                "number 1 is out of range (last posts search shows 6 to 6)"
+            );
+        }
     }
 
     /// The reported case: after `search people --start 5`, 6 took person 11.

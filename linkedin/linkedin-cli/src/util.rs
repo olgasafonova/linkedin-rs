@@ -2,7 +2,7 @@ use std::process;
 
 use linkedin_api::models::Paging;
 
-use crate::error::CliResult;
+use crate::error::{CliError, CliResult};
 
 /// Run a command and exit with a classified error code on failure.
 ///
@@ -19,6 +19,20 @@ pub fn exit_on_err(result: CliResult<()>) {
         }
         process::exit(code);
     }
+}
+
+/// Refuse a command that reaches real people unless `--yes` was given.
+///
+/// `effect` finishes the sentence "this will ..." and names who or what is
+/// affected. Call it before loading the session, so that a refused command
+/// sends nothing and works without a login.
+pub fn require_yes(confirmed: bool, effect: &str) -> CliResult<()> {
+    if confirmed {
+        return Ok(());
+    }
+    Err(CliError::Input(format!(
+        "this will {effect}. Pass --yes to confirm."
+    )))
 }
 
 /// Truncate a string to at most `max_chars` characters, safely handling
