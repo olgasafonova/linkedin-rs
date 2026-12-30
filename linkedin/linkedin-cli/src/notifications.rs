@@ -49,13 +49,8 @@ pub async fn cmd_notifications_list(start: u32, count: u32, raw_json: bool) -> C
 ///
 /// Indexes into the most recent `notifications list` cache, extracts the
 /// underlying activity URN from `cardAction.actionTarget`, fetches the post
-/// body, and walks the commentary's `attributesV2` array for entries whose
-/// type carries an `fsd_profile` URN. The shape mirrors LinkedIn's Pemberly
-/// attributed-text format used elsewhere in the API: each attribute has a
-/// `start`, `length`, and a discriminator under `type` containing the
-/// mentioned member's URN. The exact discriminator key is unverified
-/// against a captured response, so the handler walks all entries
-/// permissively and surfaces any URN it finds.
+/// body, and lists the members mentioned in it with their profile URNs. See
+/// [`collect_post_mentions`] for the two formats a post can carry them in.
 pub async fn cmd_notifications_mentions(index: usize, raw_json: bool) -> CliResult<()> {
     if index == 0 {
         return Err(CliError::Other("index must be >= 1".to_string()));
@@ -139,57 +134,92 @@ fn print_mentions_report(activity_urn: &str, mentions: &[serde_json::Value]) {
     }
 }
 
-/// Walk a post's commentary attributes and pull any fsd_profile URNs out
-/// of the structured mention data. The Pemberly attributed-text format
-/// puts mentions under `commentary.text.attributesV2[].type.*.urn`; we
-/// scan permissively because the discriminator key (e.g.
-/// `com.linkedin.pemberly.text.Profile`, `MEMBER_MENTION`) varies by
-/// payload version. Returns one JSON object per mention with `urn` and
-/// optional `text` (the @mention literal as it appears in the post).
+/// List the members mentioned in a post: one JSON object per mention with
+/// `urn` and `text` (the name as it stands in the post).
+///
+/// A post carries its mentions in one of two formats (`re/comments.md`):
+///
+/// - `attributes`, from the REST feed that `get_post` reads. A mention has
+///   `type: "PROFILE_MENTION"` and its URN in `miniProfile.dashEntityUrn`.
+/// - `attributesV2`, from GraphQL. No mention has been seen in a real answer
+///   yet, so the place of its URN is unverified.
+///
+/// So any attribute that holds an `fsd_profile` URN counts as a mention,
+/// wherever the URN sits in it.
 fn collect_post_mentions(post: &serde_json::Value) -> Vec<serde_json::Value> {
     let update = linkedin_api::restli::unwrap_update_v2(post);
-
-    let commentary = match update.get("commentary").and_then(|c| c.get("text")) {
-        Some(c) => c,
-        None => return Vec::new(),
+    let Some(commentary) = update.get("commentary").and_then(|c| c.get("text")) else {
+        return Vec::new();
     };
-
+    let Some((attributes, unit)) = text_attributes(commentary) else {
+        return Vec::new();
+    };
     let body_text = commentary
         .get("text")
         .and_then(|t| t.as_str())
         .unwrap_or("");
 
-    let attrs = commentary
-        .get("attributesV2")
-        .or_else(|| commentary.get("attributes"))
-        .and_then(|a| a.as_array());
-    let attrs = match attrs {
-        Some(a) => a,
-        None => return Vec::new(),
-    };
+    attributes
+        .iter()
+        .filter_map(|attribute| {
+            let urn = find_fsd_profile_urn(attribute)?;
+            let name = attribute_text(body_text, attribute, unit).unwrap_or("");
+            Some(serde_json::json!({ "urn": urn, "text": name }))
+        })
+        .collect()
+}
 
-    let mut out = Vec::new();
-    for attr in attrs {
-        // Walk every leaf string under this attribute looking for an
-        // fsd_profile URN. The exact key path varies; this catches:
-        //   type.com.linkedin.pemberly.text.Profile.urn
-        //   type.MEMBER_MENTION.profileUrn
-        //   miniProfile.entityUrn
-        let urn = find_fsd_profile_urn(attr);
-        if let Some(urn) = urn {
-            // Try to splice the mention text out of the body using start+length.
-            let start = attr.get("start").and_then(|s| s.as_u64()).unwrap_or(0) as usize;
-            let length = attr.get("length").and_then(|l| l.as_u64()).unwrap_or(0) as usize;
-            let snippet = body_text
-                .get(start..start.saturating_add(length))
-                .unwrap_or("");
-            out.push(serde_json::json!({
-                "urn": urn,
-                "text": snippet,
-            }));
+/// What `start` and `length` of a text attribute count. LinkedIn's two
+/// formats differ; both were measured on real answers (`re/comments.md`).
+#[derive(Clone, Copy)]
+enum TextUnit {
+    /// Unicode characters, in `attributes`.
+    Character,
+    /// UTF-16 units, in `attributesV2`: an emoji counts as two or more.
+    Utf16,
+}
+
+impl TextUnit {
+    fn width(self, character: char) -> u64 {
+        match self {
+            TextUnit::Character => 1,
+            TextUnit::Utf16 => character.len_utf16() as u64,
         }
     }
-    out
+
+    /// Byte offset of `position` in `text`. `None` past the end of the text
+    /// or inside a character.
+    fn byte_offset(self, text: &str, position: u64) -> Option<usize> {
+        let mut counted = 0;
+        for (offset, character) in text.char_indices() {
+            if counted >= position {
+                return (counted == position).then_some(offset);
+            }
+            counted += self.width(character);
+        }
+        (counted == position).then_some(text.len())
+    }
+}
+
+/// The attributes of a text, with the unit their positions are in.
+fn text_attributes(text: &serde_json::Value) -> Option<(&Vec<serde_json::Value>, TextUnit)> {
+    let list = |key: &str| text.get(key).and_then(|a| a.as_array());
+    list("attributesV2")
+        .map(|attributes| (attributes, TextUnit::Utf16))
+        .or_else(|| list("attributes").map(|attributes| (attributes, TextUnit::Character)))
+}
+
+/// The part of `text` an attribute covers. A missing `start` or `length`
+/// counts as 0. `None` when the position isn't in this text.
+fn attribute_text<'a>(
+    text: &'a str,
+    attribute: &serde_json::Value,
+    unit: TextUnit,
+) -> Option<&'a str> {
+    let number = |key: &str| attribute.get(key).and_then(|n| n.as_u64()).unwrap_or(0);
+    let start = number("start");
+    let end = start.checked_add(number("length"))?;
+    text.get(unit.byte_offset(text, start)?..unit.byte_offset(text, end)?)
 }
 
 /// Print a brief human-readable summary of a single notification card.
@@ -370,6 +400,70 @@ mod tests {
             mentions[1].get("text").and_then(|v| v.as_str()),
             Some("@Bob")
         );
+    }
+
+    /// A post with one mention, in the shape of a real REST answer
+    /// (`feed/updates`), names and URNs made up.
+    fn rest_post(text: &str, start: u64, length: u64) -> serde_json::Value {
+        json!({"commentary": {"text": {"text": text, "attributes": [{
+            "start": start,
+            "length": length,
+            "type": "PROFILE_MENTION",
+            "miniProfile": {
+                "entityUrn": "urn:li:fs_miniProfile:ACoAAA111",
+                "dashEntityUrn": "urn:li:fsd_profile:ACoAAA111"
+            }
+        }]}}})
+    }
+
+    /// The same post with `attributesV2`. How a mention names its URN there
+    /// has not been seen in a real answer.
+    fn graphql_post(text: &str, start: u64, length: u64) -> serde_json::Value {
+        json!({"commentary": {"text": {"text": text, "attributesV2": [{
+            "start": start,
+            "length": length,
+            "type": {"MEMBER_MENTION": {"profileUrn": "urn:li:fsd_profile:ACoAAA111"}}
+        }]}}})
+    }
+
+    #[test]
+    fn mention_names_come_out_whole_after_accents_and_emoji() {
+        // `attributes` counts characters, `attributesV2` counts UTF-16 units.
+        let accent = "Så godt gjort Alice Berg, takk";
+        let emoji = "Tak 🎉 til Bob Holm!";
+        let emoji_in_name = "Carla Dahl 👩‍🎤 er med";
+        let cases = [
+            (rest_post(accent, 14, 10), "Alice Berg"),
+            (rest_post(emoji, 10, 8), "Bob Holm"),
+            (rest_post(emoji_in_name, 0, 14), "Carla Dahl 👩‍🎤"),
+            (graphql_post(accent, 14, 10), "Alice Berg"),
+            (graphql_post(emoji, 11, 8), "Bob Holm"),
+            (graphql_post(emoji_in_name, 0, 16), "Carla Dahl 👩‍🎤"),
+        ];
+        let names: Vec<_> = cases
+            .iter()
+            .map(|(post, _)| collect_post_mentions(post)[0]["text"].clone())
+            .collect();
+        assert_eq!(names, cases.map(|(_, name)| name));
+    }
+
+    #[test]
+    fn mention_outside_the_text_keeps_the_urn_and_has_no_name() {
+        let text = "Hej 🎉";
+        let posts = [
+            rest_post(text, 4, 2),
+            rest_post(text, 99, 1),
+            rest_post(text, u64::MAX, u64::MAX),
+            graphql_post(text, 4, 3),
+            // Position 5 is in the middle of the emoji's two UTF-16 units.
+            graphql_post(text, 5, 1),
+        ];
+        for post in posts {
+            assert_eq!(
+                collect_post_mentions(&post),
+                [json!({"urn": "urn:li:fsd_profile:ACoAAA111", "text": ""})]
+            );
+        }
     }
 
     #[test]

@@ -72,6 +72,58 @@ From `com.linkedin.android.pegasus.dash.gen.voyager.dash.common.text.TextViewMod
 | `attributes` | `List<TextAttributeForCreate>` | No |
 | `attributesV2` | `List<TextAttributeForCreate>` | No |
 
+### Positions in a text: `start` and `length`
+
+Each text attribute (a mention, a link, bold text) says which part of the text
+it covers with `start` and `length`. The two formats count in different
+units. Neither counts bytes. Measured 30-12-2026 on cached live answers:
+
+| Format | Seen in | Unit |
+|--------|---------|------|
+| `attributes` | REST `feed/updates`, which `feed list` and `get_post` read | Unicode characters |
+| `attributesV2` | GraphQL: notifications, post search | UTF-16 units |
+
+An accented letter counts as one in both. An emoji outside the basic range
+counts as one in `attributes` and as two in `attributesV2`, so everything after
+it is shifted.
+
+**Evidence, `attributes`.** A name of 12 letters and spaces followed by the
+emoji sequence woman + joiner + microphone has `length: 15`. That is 12 + 3
+characters; in UTF-16 it would be 17, and in bytes 23. The same shape with a
+made-up name:
+
+```json
+{
+  "text": "Carla Dahls 👩‍🎤",
+  "attributes": [{ "start": 0, "length": 15, "type": "PROFILE_FULLNAME" }]
+}
+```
+
+Two more positions, a company name and a link after emoji, fitted characters
+and not UTF-16. The link's end was the last character of the text.
+
+**Evidence, `attributesV2`.** In 22 positions after emoji where the two units
+give different text, UTF-16 gave the whole word every time and characters
+never did. All 22 were bold text in notifications.
+
+A real mention in `attributes`:
+
+```json
+{
+  "start": 14,
+  "length": 10,
+  "type": "PROFILE_MENTION",
+  "miniProfile": {
+    "entityUrn": "urn:li:fs_miniProfile:ACoAAA...",
+    "dashEntityUrn": "urn:li:fsd_profile:ACoAAA..."
+  }
+}
+```
+
+Not seen yet: a mention of a member in `attributesV2`. Its entries carry a
+`detailData` object with one filled key that names the kind (`style`,
+`textLink`, `profileFullName`, `companyName`, `hyperlink`).
+
 ## Create Comment
 
 ### GraphQL Mutation
