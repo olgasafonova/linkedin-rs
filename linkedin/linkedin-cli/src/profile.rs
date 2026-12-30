@@ -102,19 +102,6 @@ fn extract_profile_summary(profile: &serde_json::Value) -> serde_json::Value {
         .map(|s| serde_json::Value::String(s.to_string()))
         .unwrap_or(serde_json::Value::Null);
 
-    let follower_count = profile
-        .get("profileProfileActions")
-        .and_then(|v| v.get("overflowActionsResolutionResults"))
-        .and_then(|v| v.as_array())
-        .and_then(|arr| {
-            arr.iter()
-                .filter_map(|item| item.get("followingState"))
-                .filter_map(|fs| fs.get("followerCount"))
-                .next()
-                .cloned()
-        })
-        .unwrap_or(serde_json::Value::Null);
-
     serde_json::json!({
         "publicIdentifier": profile.get("publicIdentifier").cloned().unwrap_or(serde_json::Value::Null),
         "entityUrn": profile.get("entityUrn").cloned().unwrap_or(serde_json::Value::Null),
@@ -123,11 +110,45 @@ fn extract_profile_summary(profile: &serde_json::Value) -> serde_json::Value {
         "firstName": first,
         "lastName": last,
         "headline": profile.get("headline").cloned().unwrap_or(serde_json::Value::Null),
-        "location": profile.get("locationName").cloned().unwrap_or(serde_json::Value::Null),
-        "industry": profile.get("industry").cloned().unwrap_or(serde_json::Value::Null),
+        "location": profile_location(profile),
+        "industry": profile_industry(profile),
         "relationshipState": relationship_state,
-        "followerCount": follower_count,
+        "followerCount": follower_count(profile),
     })
+}
+
+/// Location as LinkedIn shows it. Both `profile view` and its `--summary`
+/// read it here. `locationName` came back null in the answer checked for
+/// `re/profile_fields.md`; it stays as a fallback.
+fn profile_location(profile: &Value) -> Option<&str> {
+    nested_text(profile, &["geoLocation", "geo", "defaultLocalizedName"])
+        .or_else(|| nested_text(profile, &["locationName"]))
+}
+
+/// Industry name, for both views. LinkedIn sends an object with a `name`; a
+/// plain string is accepted too.
+fn profile_industry(profile: &Value) -> Option<&str> {
+    nested_text(profile, &["industry", "name"]).or_else(|| nested_text(profile, &["industry"]))
+}
+
+/// Follower count, for both views. LinkedIn fills `followingState`, at the top
+/// level and once more in the overflow menu's actions. The `networkInfo` and
+/// top-level `followersCount` fields were missing from the answer checked for
+/// `re/profile_fields.md`; they stay as fallbacks.
+fn follower_count(profile: &Value) -> Option<u64> {
+    let count_at = |path: &str| profile.pointer(path).and_then(Value::as_u64);
+    count_at("/followingState/followerCount")
+        .or_else(|| overflow_follower_count(profile))
+        .or_else(|| count_at("/networkInfo/followersCount"))
+        .or_else(|| count_at("/followersCount"))
+}
+
+fn overflow_follower_count(profile: &Value) -> Option<u64> {
+    profile
+        .pointer("/profileProfileActions/overflowActionsResolutionResults")?
+        .as_array()?
+        .iter()
+        .find_map(|action| action.pointer("/followingState/followerCount")?.as_u64())
 }
 
 /// Handle `profile visit <public_id> [--json]`.
@@ -731,18 +752,21 @@ fn print_summary_name(profile: &Value) {
 /// Print the single-line, top-level fields: public ID, headline, location,
 /// industry. Each prints only if present.
 fn print_summary_simple_fields(profile: &Value) {
-    if let Some(pub_id) = profile.get("publicIdentifier").and_then(|v| v.as_str()) {
-        println!("Public ID: {}", pub_id);
+    for line in simple_field_lines(profile) {
+        println!("{}", line);
     }
-    if let Some(headline) = profile.get("headline").and_then(|v| v.as_str()) {
-        println!("Headline: {}", headline);
-    }
-    if let Some(loc) = nested_text(profile, &["geoLocation", "geo", "defaultLocalizedName"]) {
-        println!("Location: {}", loc);
-    }
-    if let Some(industry) = nested_text(profile, &["industry", "name"]) {
-        println!("Industry: {}", industry);
-    }
+}
+
+fn simple_field_lines(profile: &Value) -> Vec<String> {
+    [
+        ("Public ID", nested_text(profile, &["publicIdentifier"])),
+        ("Headline", nested_text(profile, &["headline"])),
+        ("Location", profile_location(profile)),
+        ("Industry", profile_industry(profile)),
+    ]
+    .into_iter()
+    .filter_map(|(label, value)| value.map(|v| format!("{}: {}", label, v)))
+    .collect()
 }
 
 fn print_summary_about(profile: &Value) {
@@ -752,13 +776,19 @@ fn print_summary_about(profile: &Value) {
 }
 
 fn print_summary_network(profile: &Value) {
+    if let Some(line) = network_line(profile) {
+        println!("{}", line);
+    }
+}
+
+fn network_line(profile: &Value) -> Option<String> {
     let connections = connection_count(profile);
     let followers = follower_count(profile);
     match (connections, followers) {
-        (Some(c), Some(f)) => println!("Connections: {}  |  Followers: {}", c, f),
-        (Some(c), None) => println!("Connections: {}", c),
-        (None, Some(f)) => println!("Followers: {}", f),
-        (None, None) => {}
+        (Some(c), Some(f)) => Some(format!("Connections: {}  |  Followers: {}", c, f)),
+        (Some(c), None) => Some(format!("Connections: {}", c)),
+        (None, Some(f)) => Some(format!("Followers: {}", f)),
+        (None, None) => None,
     }
 }
 
@@ -776,14 +806,6 @@ fn connection_count(profile: &Value) -> Option<u64> {
                 .and_then(|v| v.as_u64())
         })
         .or_else(|| profile.get("connectionsCount").and_then(|v| v.as_u64()))
-}
-
-fn follower_count(profile: &Value) -> Option<u64> {
-    profile
-        .get("networkInfo")
-        .and_then(|n| n.get("followersCount"))
-        .and_then(|v| v.as_u64())
-        .or_else(|| profile.get("followersCount").and_then(|v| v.as_u64()))
 }
 
 fn print_summary_urn(profile: &Value) {
@@ -971,6 +993,79 @@ mod tests {
         assert_eq!(s["relationshipState"], "connection");
         assert_eq!(s["followerCount"], 1234);
         assert_eq!(s["publicIdentifier"], "jane-doe");
+    }
+
+    /// Shape of a real `profile view` answer (30-12-2026, values made up):
+    /// `locationName` is there but null, `industry` is an object, and the
+    /// follower count is under `followingState`. See `re/profile_fields.md`.
+    fn profile_in_live_shape() -> Value {
+        json!({
+            "publicIdentifier": "jane-doe",
+            "firstName": "Jane",
+            "lastName": "Doe",
+            "locationName": null,
+            "geoLocation": {
+                "geo": {
+                    "defaultLocalizedName": "Aarhus, Central Denmark Region, Denmark",
+                    "defaultLocalizedNameWithoutCountryName": "Aarhus, Central Denmark Region"
+                }
+            },
+            "industry": {
+                "entityUrn": "urn:li:fsd_industry:4",
+                "name": "Computer Software"
+            },
+            "followingState": { "followeeCount": null, "followerCount": 1234 },
+            "profileProfileActions": {
+                "overflowActionsResolutionResults": [
+                    {"shareProfileUrl": "..."},
+                    {"followingState": {"followeeCount": null, "followerCount": 1234}}
+                ]
+            }
+        })
+    }
+
+    #[test]
+    fn both_profile_views_show_the_same_location_industry_and_followers() {
+        let profile = profile_in_live_shape();
+
+        let s = extract_profile_summary(&profile);
+        let summary_view = [
+            format!("Location: {}", s["location"].as_str().unwrap_or("(null)")),
+            format!(
+                "Industry: {}",
+                s["industry"].as_str().unwrap_or("(not a string)")
+            ),
+            format!("Followers: {}", s["followerCount"]),
+        ];
+
+        let mut normal_view = simple_field_lines(&profile);
+        normal_view.retain(|line| !line.starts_with("Public ID"));
+        normal_view.extend(network_line(&profile));
+
+        assert_eq!(summary_view.as_slice(), normal_view.as_slice());
+        assert_eq!(
+            normal_view,
+            [
+                "Location: Aarhus, Central Denmark Region, Denmark",
+                "Industry: Computer Software",
+                "Followers: 1234",
+            ]
+        );
+    }
+
+    #[test]
+    fn profile_fields_fall_back_to_the_older_places() {
+        let profile = json!({
+            "locationName": "Copenhagen",
+            "industry": "Software",
+            "networkInfo": { "followersCount": 7 }
+        });
+        assert_eq!(profile_location(&profile), Some("Copenhagen"));
+        assert_eq!(profile_industry(&profile), Some("Software"));
+        assert_eq!(follower_count(&profile), Some(7));
+
+        let top_level_only = json!({ "followersCount": 8 });
+        assert_eq!(follower_count(&top_level_only), Some(8));
     }
 
     #[test]
