@@ -90,9 +90,7 @@ fn invitation_action_path(invitation_urn: &InvitationUrn, action: &str) -> Strin
     )
 }
 
-/// Body of an accept. The `invitationType` was required for a withdraw at
-/// the same address; an accept has not been checked live yet. See
-/// `re/invitations.md`.
+/// Body of an accept, checked live on 30-12-2026. See `re/invitations.md`.
 fn accept_body(shared_secret: &str) -> Value {
     serde_json::json!({
         "invitationType": "CONNECTION",

@@ -147,15 +147,36 @@ The `action` parameter can be: `accept`, `ignore`, `withdraw`, `reportSpam`.
 }
 ```
 
-**Not checked live** (30-12-2026: no invitation was waiting). Until then the
-crate sent `invitationUrn` and `sharedSecret` to the unencoded address. The
-body above is changed for two reasons: a withdraw at the same address got HTTP
-400 until it had `invitationType` (see "Withdrawing"), and a public project,
-`eqrdev/extension`, accepts with exactly these two fields and a
-percent-encoded URN.
+Checked live on 30-12-2026 with two real invitations, sent to the
+percent-encoded invitation URN. Both were gone from the received list
+afterwards and both people were in the connections list. The second one showed
+up there only on a repeat request shortly after the accept, so a connection
+missing right after an accept doesn't mean that the accept failed.
 
-The `sharedSecret` is obtained from the invitation list response and is
-required as a CSRF protection measure.
+The answer (made-up IDs). Unlike the answer to a withdraw, it has no
+`invitationState`:
+
+```json
+{
+  "value": {
+    "entityUrn": "urn:li:fsd_invitation:7000000000000000001",
+    "genericInvitationType": "CONNECTION",
+    "invitationId": 7000000000000000001,
+    "invitationType": "RECEIVED",
+    "inviterUrn": "urn:li:fsd_profile:ACoAAA...",
+    "sharedSecret": "abcdef123456"
+  }
+}
+```
+
+Before 30-12-2026 the crate sent `invitationUrn` and `sharedSecret` to the
+unencoded address. That request was never tried with a real invitation. It was
+changed because a withdraw at the same address got HTTP 400 until it had
+`invitationType` (see "Withdrawing"), and because a public project,
+`eqrdev/extension`, accepts with exactly the two fields above.
+
+The `sharedSecret` comes from the invitation list response. Both accepts sent
+it; an accept without it was not tried.
 
 ### Withdrawing
 
