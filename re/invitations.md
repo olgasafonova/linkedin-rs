@@ -140,10 +140,17 @@ The `action` parameter can be: `accept`, `ignore`, `withdraw`, `reportSpam`.
 
 ```json
 {
-  "invitationUrn": "urn:li:fsd_invitation:7312345678901234567",
+  "invitationType": "CONNECTION",
   "sharedSecret": "abcdef123456"
 }
 ```
+
+**Not checked live** (30-12-2026: no invitation was waiting). Until then the
+crate sent `invitationUrn` and `sharedSecret` to the unencoded address. The
+body above is changed for two reasons: a withdraw at the same address got HTTP
+400 until it had `invitationType` (see "Withdrawing"), and a public project,
+`eqrdev/extension`, accepts with exactly these two fields and a
+percent-encoded URN.
 
 The `sharedSecret` is obtained from the invitation list response and is
 required as a CSRF protection measure.

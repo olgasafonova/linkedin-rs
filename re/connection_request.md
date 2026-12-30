@@ -41,7 +41,7 @@ combined verify + create flow).
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
 | `invitee.inviteeUnion.memberProfile` | string (full URN) | Yes | Full `urn:li:fsd_profile:` URN — *not* the bare member ID the legacy endpoint required |
-| `message` | string | No | Placement on the modern endpoint is **unverified** — the smoke capture was a "Send without a note" flow. The crate currently attaches the field at the top level as a best-effort carry-over from the legacy contract |
+| `customMessage` | string | No | The note, top level. **Not checked live**: the smoke capture was a "Send without a note" flow. Two public projects, `MarcZX10/LinkedinMechaWarrior` and `tin-computer/tin`, send the note under this name (read 30-12-2026). Until then the crate sent it as `message`, carried over from the legacy contract |
 
 No `trackingId` is sent. No fully-qualified Java type key is needed in the
 inner union (the legacy endpoint required `com.linkedin.voyager.growth.invitation.InviteeProfile`).
@@ -185,10 +185,9 @@ replacement LinkedIn picked — the modern web client targets the
 
 ### Open follow-ups
 
-1. **With-message capture.** The smoke flow used "Send without a note", so
-   the placement of the `message` field on the new endpoint is unverified.
-   Capture an "Add a note" flow and either confirm the top-level placement
-   or correct the body shape.
+1. **Invitation with a note.** The smoke flow used "Send without a note", so
+   `customMessage` is unproven. Send one real invitation with a note and check
+   that the note shows in LinkedIn's list of sent invitations.
 2. **Email invitee variant.** The legacy contract supported `InviteeEmail`
    for email-verified invitations. The Dash endpoint may use a different
    union member name (e.g. `emailContact` or similar). Out of scope for the
