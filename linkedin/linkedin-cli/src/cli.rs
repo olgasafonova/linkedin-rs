@@ -480,6 +480,22 @@ pub enum ConnectionsAction {
         #[arg(long)]
         json: bool,
     },
+    /// List pending connection invitations you have sent
+    ///
+    /// Shows the invitation ID that `connections withdraw` takes.
+    Sent {
+        /// Number of invitations to fetch (default: 10)
+        #[arg(long, default_value = "10")]
+        count: u32,
+
+        /// Pagination offset (default: 0)
+        #[arg(long, default_value = "0")]
+        start: u32,
+
+        /// Output raw JSON instead of human-readable format
+        #[arg(long)]
+        json: bool,
+    },
     /// Accept a pending connection invitation
     Accept {
         /// Invitation ID (numeric portion of the invitation URN, e.g. 7312345678901234567)
@@ -497,16 +513,11 @@ pub enum ConnectionsAction {
     /// Withdraw a sent (pending) connection invitation
     ///
     /// Cancels an outgoing invitation that hasn't been accepted yet. Pairs
-    /// with `connections invite` to undo invites you sent. The invitation
-    /// URN and shared secret come from the sent-invitations list (capture
-    /// from devtools or a future `connections sent` command).
+    /// with `connections invite` to undo invites you sent. Get the
+    /// invitation ID from `connections sent`.
     Withdraw {
         /// Invitation ID (numeric portion of the invitation URN, e.g. 7312345678901234567)
         invitation_id: String,
-
-        /// Shared secret from the invitation (required for CSRF protection).
-        #[arg(long)]
-        secret: String,
 
         /// Output raw JSON instead of human-readable format
         #[arg(long)]

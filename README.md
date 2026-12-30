@@ -46,6 +46,7 @@ The CLI (`linkedin-cli`) exposes 45 subcommands across 11 domains:
 | `connections invite <id>` | Send a connection request with optional message |
 | `connections invite-batch --from-file <path>` | Send invitations to multiple members from a list (file or stdin) |
 | `connections invitations` | List pending received invitations |
+| `connections sent` | List pending invitations you sent, with the ID `connections withdraw` takes |
 | `connections accept <id>` | Accept a pending invitation |
 | `connections withdraw <id>` | Withdraw a sent (pending) invitation |
 | **Search** | |
@@ -309,8 +310,11 @@ li connections invitations
 # Accept an invitation (get ID and secret from invitations --json)
 li connections accept 7312345678901234567 --secret abc123
 
-# Withdraw a sent invitation that hasn't been accepted yet
-li connections withdraw 7312345678901234567 --secret abc123
+# List invitations you sent that are still pending
+li connections sent
+
+# Withdraw one of them (get the ID from connections sent)
+li connections withdraw 7312345678901234567
 ```
 
 ### Search

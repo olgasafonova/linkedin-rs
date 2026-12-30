@@ -75,6 +75,38 @@ From decompiled `InvitationView.java` and `Invitation.java`:
 - `InvitationView` wraps display-ready fields plus nested `Invitation`
 - `Invitation` has full metadata including `sharedSecret` required for actions
 
+## Listing Sent Invitations
+
+Checked live on 30-12-2026.
+
+```
+GET /voyager/api/voyagerRelationshipsDashSentInvitationViews?q=invitationType&invitationType=CONNECTION&start={N}&count={N}
+```
+
+A plain Dash REST finder, no `decorationId` needed. The answer has
+`elements`, `metadata` and `paging` (`start` and `count`, no `total`).
+`count=40` returned all 24 pending invitations, the number the web page
+`/mynetwork/invitation-manager/sent/` showed under "People".
+
+Each element (made-up values):
+
+```json
+{
+  "invitationUrn": "urn:li:fsd_invitation:7000000000000000001",
+  "cardActionTarget": "https://www.linkedin.com/in/jane-doe",
+  "title": { "text": "Jane Doe" },
+  "subtitle": { "text": "Engineer" },
+  "sentTimeLabel": "Sent 1 week ago"
+}
+```
+
+Differences from the received list: the URN sits directly on the element, not
+under `invitation`, and there is no `sharedSecret` anywhere in the answer.
+
+The older `relationships/sentInvitationViewsV2?q=invitationType&invitationType=CONNECTION`
+still works too and returned the same 24. Its elements do have a
+`sharedSecret`, and it is the word `dummy` on every one.
+
 ## Accepting an Invitation
 
 ### Endpoint
@@ -116,6 +148,43 @@ The `action` parameter can be: `accept`, `ignore`, `withdraw`, `reportSpam`.
 The `sharedSecret` is obtained from the invitation list response and is
 required as a CSRF protection measure.
 
+### Withdrawing
+
+Checked live on 30-12-2026 with one real invitation, which was gone from the
+sent list afterwards.
+
+```
+POST /voyager/api/voyagerRelationshipsDashInvitations/{percent-encoded invitation URN}?action=withdraw
+
+{ "invitationType": "CONNECTION" }
+```
+
+The answer (made-up IDs; `sharedSecret` really is that placeholder):
+
+```json
+{
+  "value": {
+    "entityUrn": "urn:li:fsd_invitation:7000000000000000001",
+    "genericInvitationType": "CONNECTION",
+    "genericInviterUnion": { "memberProfileUrn": "urn:li:fsd_profile:ACoAAA..." },
+    "invitationId": 7000000000000000001,
+    "invitationState": "WITHDRAWN",
+    "invitationType": "SENT",
+    "inviteeMember": "urn:li:fsd_profile:ACoAAA...",
+    "inviterUrn": "urn:li:fsd_profile:ACoAAA...",
+    "sharedSecret": "sharedSecret"
+  }
+}
+```
+
+The sender never gets a real shared secret (see the sent list above), so
+withdraw can't need one. The web page `/mynetwork/invitation-manager/sent/`
+has none either: its Withdraw button carries the invitation ID and the
+invitee, and opens a confirmation dialog first (`WithdrawConfirmationDialog`).
+
+The body `{"invitationUrn": "..."}`, the accept body without its secret, got
+HTTP 400 on 30-12-2026 and the invitation stayed pending.
+
 ### Action Types
 
 From `InvitationActionManager.ActionType` enum:
@@ -147,4 +216,8 @@ linkedin-cli connections invitations --count 20 --start 0 --json
 
 # Accept an invitation (id and secret from the list output)
 linkedin-cli connections accept 7312345678901234567 --secret "abcdef123456"
+
+# List sent invitations, then withdraw one (id from the list output)
+linkedin-cli connections sent
+linkedin-cli connections withdraw 7312345678901234567
 ```

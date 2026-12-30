@@ -383,12 +383,33 @@ pub async fn cmd_connections_invitations(start: u32, count: u32, raw_json: bool)
     if raw_json {
         return print_json(&value);
     }
+    print_invitation_list(&value, start, "Pending invitations", print_invitation);
+    Ok(())
+}
 
+/// Handle `connections sent [--count N] [--start N] [--json]`.
+///
+/// Lists pending connection invitations the member has sent, with the ID
+/// that `connections withdraw` takes.
+pub async fn cmd_connections_sent(start: u32, count: u32, raw_json: bool) -> CliResult<()> {
+    let (client, _path) = load_session_client()?;
+
+    let value = client.get_sent_invitations(start, count).await?;
+
+    if raw_json {
+        return print_json(&value);
+    }
+    print_invitation_list(&value, start, "Sent invitations", print_sent_invitation);
+    Ok(())
+}
+
+/// Print a page of invitation views, one `print_view` call per row.
+fn print_invitation_list(value: &Value, start: u32, label: &str, print_view: fn(usize, &Value)) {
     let paging: Option<Paging> = value
         .get("paging")
         .and_then(|p| serde_json::from_value(p.clone()).ok());
     if let Some(ref paging) = paging {
-        print_paging_header("Pending invitations", paging);
+        print_paging_header(label, paging);
     }
     println!("---");
 
@@ -400,29 +421,12 @@ pub async fn cmd_connections_invitations(start: u32, count: u32, raw_json: bool)
 
     if elements.is_empty() {
         println!("(no pending invitations)");
-        return Ok(());
+        return;
     }
 
     for (i, element) in elements.iter().enumerate() {
-        print_invitation(start as usize + i + 1, element);
+        print_view(start as usize + i + 1, element);
         println!();
-    }
-
-    Ok(())
-}
-
-/// Which invitation lifecycle action to perform.
-enum InvitationOp {
-    Accept,
-    Withdraw,
-}
-
-impl InvitationOp {
-    fn done_label(&self) -> &'static str {
-        match self {
-            InvitationOp::Accept => "Invitation accepted",
-            InvitationOp::Withdraw => "Invitation withdrawn",
-        }
     }
 }
 
@@ -435,33 +439,18 @@ fn build_invitation_urn(invitation_id: &str) -> String {
     }
 }
 
-async fn invitation_op(
-    invitation_id: &str,
-    shared_secret: &str,
+/// Report a finished invitation action: LinkedIn's answer with `--json`
+/// (`null` when it was empty), otherwise one line.
+fn print_invitation_done(
+    value: &Value,
+    done_label: &str,
+    invitation_urn: &InvitationUrn,
     raw_json: bool,
-    op: InvitationOp,
 ) -> CliResult<()> {
-    let (client, _path) = load_session_client()?;
-    let invitation_urn = InvitationUrn::from(build_invitation_urn(invitation_id));
-
-    let value = match op {
-        InvitationOp::Accept => {
-            client
-                .accept_invitation(&invitation_urn, shared_secret)
-                .await
-        }
-        InvitationOp::Withdraw => {
-            client
-                .withdraw_invitation(&invitation_urn, shared_secret)
-                .await
-        }
-    }?;
-
     if raw_json {
-        print_json(&value)?;
-    } else {
-        println!("{}: {}", op.done_label(), invitation_urn);
+        return print_json(value);
     }
+    println!("{}: {}", done_label, invitation_urn);
     Ok(())
 }
 
@@ -471,21 +460,20 @@ pub async fn cmd_connections_accept(
     shared_secret: &str,
     raw_json: bool,
 ) -> CliResult<()> {
-    invitation_op(invitation_id, shared_secret, raw_json, InvitationOp::Accept).await
+    let (client, _path) = load_session_client()?;
+    let invitation_urn = InvitationUrn::from(build_invitation_urn(invitation_id));
+    let value = client
+        .accept_invitation(&invitation_urn, shared_secret)
+        .await?;
+    print_invitation_done(&value, "Invitation accepted", &invitation_urn, raw_json)
 }
 
-pub async fn cmd_connections_withdraw(
-    invitation_id: &str,
-    shared_secret: &str,
-    raw_json: bool,
-) -> CliResult<()> {
-    invitation_op(
-        invitation_id,
-        shared_secret,
-        raw_json,
-        InvitationOp::Withdraw,
-    )
-    .await
+/// Handle `connections withdraw <invitation_id> [--json]`.
+pub async fn cmd_connections_withdraw(invitation_id: &str, raw_json: bool) -> CliResult<()> {
+    let (client, _path) = load_session_client()?;
+    let invitation_urn = InvitationUrn::from(build_invitation_urn(invitation_id));
+    let value = client.withdraw_invitation(&invitation_urn).await?;
+    print_invitation_done(&value, "Invitation withdrawn", &invitation_urn, raw_json)
 }
 
 /// Pretty-print a JSON value to stdout.
@@ -501,27 +489,14 @@ fn print_json(value: &Value) -> CliResult<()> {
 /// `InvitationView` objects with structured text and an embedded
 /// `invitation` object carrying the URN and shared secret needed for accept.
 fn print_invitation(index: usize, view: &Value) {
-    let name = nested_text(view, &["title", "text"]).unwrap_or("(unknown)");
-    let headline = nested_text(view, &["subtitle", "text"]).unwrap_or("");
-    let sent_time = view
-        .get("sentTimeLabel")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    print_invitation_header(index, view);
     let invitation = view.get("invitation");
     let invitation_urn = invitation_str(invitation, "entityUrn");
     let shared_secret = invitation_str(invitation, "sharedSecret");
     let message = invitation_str(invitation, "message");
     let inv_type = invitation_str(invitation, "genericInvitationType");
-    let invitation_id = invitation_urn.rsplit(':').next().unwrap_or(invitation_urn);
+    let invitation_id = invitation_id_of(invitation_urn);
 
-    print!("[{}] {}", index, name);
-    if !sent_time.is_empty() {
-        print!("  ({})", sent_time);
-    }
-    println!();
-    if !headline.is_empty() {
-        println!("    {}", headline);
-    }
     if !inv_type.is_empty() {
         println!("    type: {}", inv_type);
     }
@@ -535,6 +510,43 @@ fn print_invitation(index: usize, view: &Value) {
             invitation_id, shared_secret
         );
     }
+}
+
+/// Print the lines a received and a sent invitation share: name, age and
+/// headline.
+fn print_invitation_header(index: usize, view: &Value) {
+    let name = nested_text(view, &["title", "text"]).unwrap_or("(unknown)");
+    let headline = nested_text(view, &["subtitle", "text"]).unwrap_or("");
+    let sent_time = nested_text(view, &["sentTimeLabel"]).unwrap_or("");
+
+    print!("[{}] {}", index, name);
+    if !sent_time.is_empty() {
+        print!("  ({})", sent_time);
+    }
+    println!();
+    if !headline.is_empty() {
+        println!("    {}", headline);
+    }
+}
+
+/// Print a sent invitation with the command that withdraws it.
+fn print_sent_invitation(index: usize, view: &Value) {
+    print_invitation_header(index, view);
+    if let Some(invitation_id) = sent_invitation_id(view) {
+        println!("    id: {}", invitation_id);
+        println!("    withdraw: connections withdraw {}", invitation_id);
+    }
+}
+
+/// The numeric ID of a sent invitation. Its URN sits directly on the view,
+/// not under `invitation` as in the received list.
+fn sent_invitation_id(view: &Value) -> Option<&str> {
+    nested_text(view, &["invitationUrn"]).map(invitation_id_of)
+}
+
+/// The part of an invitation URN after the last colon.
+fn invitation_id_of(invitation_urn: &str) -> &str {
+    invitation_urn.rsplit(':').next().unwrap_or(invitation_urn)
 }
 
 /// Walk a nested object path, returning the final string if every step
@@ -623,6 +635,22 @@ slug-three
                 "slug-three".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn sent_invitation_id_round_trips_to_the_urn() {
+        // Shape of the 30-12-2026 answer, made-up values.
+        let view = serde_json::json!({
+            "cardActionTarget": "https://www.linkedin.com/in/jane-doe",
+            "invitationUrn": "urn:li:fsd_invitation:7000000000000000001",
+            "sentTimeLabel": "Sent 1 week ago",
+            "subtitle": {"text": "Engineer"},
+            "title": {"text": "Jane Doe"}
+        });
+        let id = sent_invitation_id(&view).unwrap();
+        assert_eq!(id, "7000000000000000001");
+        assert_eq!(build_invitation_urn(id), view["invitationUrn"]);
+        assert_eq!(sent_invitation_id(&serde_json::json!({})), None);
     }
 
     #[test]
