@@ -25,23 +25,10 @@ impl LinkedInClient {
         profile_urn: &ProfileUrn,
         message: Option<&str>,
     ) -> Result<Value, Error> {
-        let mut payload = serde_json::json!({
-            "invitee": {
-                "inviteeUnion": {
-                    "memberProfile": profile_urn.as_str()
-                }
-            }
-        });
-        if let Some(msg) = message {
-            payload
-                .as_object_mut()
-                .unwrap()
-                .insert("message".to_string(), Value::String(msg.to_string()));
-        }
         let path = "voyagerRelationshipsDashMemberRelationships\
                     ?action=verifyQuotaAndCreateV2\
                     &decorationId=com.linkedin.voyager.dash.deco.relationships.InvitationCreationResultWithInvitee-2";
-        self.post(path, &payload).await
+        self.post(path, &invite_body(profile_urn, message)).await
     }
 
     /// Fetch pending (received) connection invitations.
@@ -62,15 +49,11 @@ impl LinkedInClient {
         invitation_urn: &InvitationUrn,
         shared_secret: &str,
     ) -> Result<Value, Error> {
-        let path = format!(
-            "voyagerRelationshipsDashInvitations/{}?action=accept",
-            invitation_urn
-        );
-        let body = serde_json::json!({
-            "invitationUrn": invitation_urn.as_str(),
-            "sharedSecret": shared_secret
-        });
-        self.post_action(&path, &body).await
+        self.post_action(
+            &invitation_action_path(invitation_urn, "accept"),
+            &accept_body(shared_secret),
+        )
+        .await
     }
 
     /// Fetch pending connection invitations the member has sent, newest
@@ -90,11 +73,85 @@ impl LinkedInClient {
         &self,
         invitation_urn: &InvitationUrn,
     ) -> Result<Value, Error> {
-        let path = format!(
-            "voyagerRelationshipsDashInvitations/{}?action=withdraw",
-            restli_encode_string(invitation_urn.as_str())
+        self.post_action(
+            &invitation_action_path(invitation_urn, "withdraw"),
+            &serde_json::json!({ "invitationType": "CONNECTION" }),
+        )
+        .await
+    }
+}
+
+/// Address of an action on one invitation: `accept` or `withdraw`.
+fn invitation_action_path(invitation_urn: &InvitationUrn, action: &str) -> String {
+    format!(
+        "voyagerRelationshipsDashInvitations/{}?action={}",
+        restli_encode_string(invitation_urn.as_str()),
+        action
+    )
+}
+
+/// Body of an accept. The `invitationType` was required for a withdraw at
+/// the same address; an accept has not been checked live yet. See
+/// `re/invitations.md`.
+fn accept_body(shared_secret: &str) -> Value {
+    serde_json::json!({
+        "invitationType": "CONNECTION",
+        "sharedSecret": shared_secret
+    })
+}
+
+/// Body of a connection request. The note goes in `customMessage`; an
+/// invitation with a note has not been checked live yet. See
+/// `re/connection_request.md`.
+fn invite_body(profile_urn: &ProfileUrn, note: Option<&str>) -> Value {
+    let mut body = serde_json::json!({
+        "invitee": {
+            "inviteeUnion": {
+                "memberProfile": profile_urn.as_str()
+            }
+        }
+    });
+    if let Some(note) = note {
+        body["customMessage"] = Value::from(note);
+    }
+    body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn invitation_actions_address_the_encoded_urn() {
+        let urn = InvitationUrn::from("urn:li:fsd_invitation:7000000000000000001".to_string());
+        for action in ["accept", "withdraw"] {
+            assert_eq!(
+                invitation_action_path(&urn, action),
+                format!(
+                    "voyagerRelationshipsDashInvitations/\
+                     urn%3Ali%3Afsd_invitation%3A7000000000000000001?action={action}"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn accept_sends_the_invitation_type_with_the_secret() {
+        assert_eq!(
+            accept_body("abc123"),
+            json!({"invitationType": "CONNECTION", "sharedSecret": "abc123"})
         );
-        let body = serde_json::json!({ "invitationType": "CONNECTION" });
-        self.post_action(&path, &body).await
+    }
+
+    #[test]
+    fn invite_sends_a_note_only_when_there_is_one() {
+        let urn = ProfileUrn::from("urn:li:fsd_profile:ACoAAA111".to_string());
+        let invitee = json!({"inviteeUnion": {"memberProfile": "urn:li:fsd_profile:ACoAAA111"}});
+        assert_eq!(invite_body(&urn, None), json!({"invitee": invitee}));
+        assert_eq!(
+            invite_body(&urn, Some("Hi Jane")),
+            json!({"invitee": invitee, "customMessage": "Hi Jane"})
+        );
     }
 }
