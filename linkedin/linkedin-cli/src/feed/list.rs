@@ -29,7 +29,7 @@ pub async fn cmd_feed_list(opts: FeedListOptions<'_>) -> CliResult<()> {
 
     let value = client.get_feed(opts.start, opts.count).await?;
 
-    if let Err(e) = save_feed_cache(&value) {
+    if let Err(e) = save_feed_cache(&value, opts.start) {
         eprintln!("warning: failed to cache feed: {e}");
     }
 

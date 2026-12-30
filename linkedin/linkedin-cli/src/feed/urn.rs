@@ -5,34 +5,27 @@
 //! CLI's feed cache stays here.
 
 use crate::error::{CliError, CliResult};
-use linkedin_api::models::FeedResponse;
 use linkedin_api::urn::ActivityUrn;
+use serde_json::Value;
 
-use super::cache::load_feed_cache;
+use super::cache::{feed_element_at, load_feed_cache};
 
 // Re-export so sibling modules can keep using `super::urn::*`.
 pub(super) use linkedin_api::urn::extract_activity_urn;
 
-/// Resolve a literal URN string or a 1-based feed index to an activity URN.
-/// Used by react/unreact/comment. Reads the CLI's cached `last_feed.json`
-/// when an index is supplied.
-pub(super) fn resolve_post_urn(post_urn_or_index: &str) -> CliResult<ActivityUrn> {
-    let Ok(index) = post_urn_or_index.parse::<usize>() else {
-        return Ok(ActivityUrn::from(post_urn_or_index));
+/// Resolve a literal URN string or a number from the last feed list to an
+/// activity URN. Used by react/unreact/comment. Reads the CLI's cached
+/// `last_feed.json` when a number is supplied.
+pub(super) fn resolve_post_urn(post_urn_or_number: &str) -> CliResult<ActivityUrn> {
+    let Ok(number) = post_urn_or_number.parse::<usize>() else {
+        return Ok(ActivityUrn::from(post_urn_or_number));
     };
-    if index == 0 {
-        return Err(CliError::Other("index must be >= 1".to_string()));
-    }
-    let cache = load_feed_cache()?;
-    let feed: FeedResponse = serde_json::from_value(cache)
-        .map_err(|e| CliError::Other(format!("failed to parse cached feed: {e}")))?;
-    let element = feed.elements.get(index - 1).ok_or_else(|| {
-        format!(
-            "index {} out of range (feed has {} items)",
-            index,
-            feed.elements.len()
-        )
-    })?;
+    listed_post_urn(&load_feed_cache()?, number)
+}
+
+/// Activity URN of the cached feed item that was listed as `[number]`.
+fn listed_post_urn(cache: &Value, number: usize) -> CliResult<ActivityUrn> {
+    let element = feed_element_at(cache, number)?;
     let entity_urn = element
         .get("entityUrn")
         .or_else(|| element.get("urn"))
@@ -46,4 +39,32 @@ pub(super) fn resolve_post_urn(post_urn_or_index: &str) -> CliResult<ActivityUrn
                 entity_urn
             ))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::list_cache::with_list_start;
+    use serde_json::json;
+
+    #[test]
+    fn react_and_comment_target_the_post_that_shows_the_number() {
+        let posts: Vec<Value> = (11..=20)
+            .map(|n| json!({"entityUrn": format!("urn:li:activity:{n}")}))
+            .collect();
+        let cache = with_list_start(&json!({"elements": posts}), 10);
+
+        for number in [11, 20] {
+            assert_eq!(
+                listed_post_urn(&cache, number).unwrap().as_str(),
+                format!("urn:li:activity:{number}")
+            );
+        }
+        for number in [1, 10, 21] {
+            assert_eq!(
+                listed_post_urn(&cache, number).unwrap_err().to_string(),
+                format!("number {number} is out of range (last feed list shows 11 to 20)")
+            );
+        }
+    }
 }

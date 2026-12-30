@@ -125,9 +125,9 @@ pub enum FeedAction {
         #[arg(long)]
         json: bool,
     },
-    /// Show comments on a post by index from last `feed list`
+    /// Show comments on a post by its number in the last `feed list`
     Comments {
-        /// 1-based index from the most recent `feed list` output
+        /// Number shown in the most recent `feed list` output
         index: usize,
 
         /// Number of comments to fetch (default: 10)
@@ -169,7 +169,7 @@ pub enum FeedAction {
     },
     /// Show full post details for item N from the last `feed list`
     Read {
-        /// 1-based index from the most recent `feed list` output
+        /// Number shown in the most recent `feed list` output
         index: usize,
 
         /// Output raw JSON instead of human-readable format
@@ -196,7 +196,7 @@ pub enum FeedAction {
     /// WARNING: This places a REAL reaction visible to the post's author
     /// and their network. Use --yes to skip the confirmation prompt.
     React {
-        /// Post/activity URN or 1-based index from last `feed list`
+        /// Post/activity URN, or the number shown in the last `feed list`
         post_urn: String,
 
         /// Reaction type: LIKE, PRAISE, EMPATHY, INTEREST, APPRECIATION, ENTERTAINMENT, CELEBRATION
@@ -213,7 +213,7 @@ pub enum FeedAction {
     },
     /// Remove a reaction from a post
     Unreact {
-        /// Post/activity URN or 1-based index from last `feed list`
+        /// Post/activity URN, or the number shown in the last `feed list`
         post_urn: String,
 
         /// Reaction type to remove: LIKE, PRAISE, EMPATHY, INTEREST, APPRECIATION, ENTERTAINMENT, CELEBRATION
@@ -229,7 +229,7 @@ pub enum FeedAction {
     /// WARNING: This creates a REAL COMMENT on a LinkedIn post.
     /// Use --yes to skip the confirmation prompt.
     Comment {
-        /// Post/activity URN or 1-based index from last `feed list`
+        /// Post/activity URN, or the number shown in the last `feed list`
         post_urn: String,
 
         /// The comment text
@@ -279,7 +279,7 @@ pub enum FeedAction {
         /// Omit when using --from-list.
         post_urn: Option<String>,
 
-        /// Use item N from the last `feed list` or `feed my-posts` listing.
+        /// Use the item shown as N in the last `feed list` or `feed my-posts`.
         /// The CLI extracts the correct URN (ugcPost vs activity) from the
         /// cached element.
         #[arg(long, conflicts_with = "post_urn")]
@@ -569,7 +569,7 @@ pub enum SearchAction {
     },
     /// React to a post from the last search results
     React {
-        /// 1-based index from the most recent `search posts` results
+        /// Number shown in the most recent `search posts` results
         index: usize,
 
         /// Reaction type: LIKE, PRAISE, EMPATHY, INTEREST, APPRECIATION, ENTERTAINMENT, CELEBRATION
@@ -582,7 +582,7 @@ pub enum SearchAction {
     },
     /// View a profile from the last people search results
     View {
-        /// 1-based index from the most recent `search people` results
+        /// Number shown in the most recent `search people` results
         index: usize,
 
         /// Output raw JSON instead of human-readable format
@@ -594,7 +594,7 @@ pub enum SearchAction {
     /// bypassing the slug-resolver path that depends on the GraphQL profile
     /// endpoint.
     Invite {
-        /// 1-based index from the most recent `search people` results
+        /// Number shown in the most recent `search people` results
         index: usize,
 
         /// Optional custom message to include with the invitation
@@ -630,7 +630,7 @@ pub enum NotificationsAction {
     /// fsd_profile URNs of every member mentioned (yourself plus anyone
     /// else tagged in the same post).
     Mentions {
-        /// 1-based index from the most recent `notifications list` output
+        /// Number shown in the most recent `notifications list` output
         index: usize,
 
         /// Output raw JSON instead of human-readable format

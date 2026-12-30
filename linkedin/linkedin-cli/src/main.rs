@@ -8,6 +8,7 @@ mod error;
 mod events;
 mod feed;
 mod graphql_print;
+mod list_cache;
 mod messages;
 mod notifications;
 mod profile;

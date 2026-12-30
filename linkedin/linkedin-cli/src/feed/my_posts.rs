@@ -20,7 +20,7 @@ pub async fn cmd_feed_my_posts(start: u32, count: u32, raw_json: bool) -> CliRes
 
     let value = client.get_my_posts(start, count).await?;
 
-    if let Err(e) = save_feed_cache(&value) {
+    if let Err(e) = save_feed_cache(&value, start) {
         eprintln!("warning: failed to cache feed: {}", e);
     }
 

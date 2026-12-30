@@ -2,6 +2,7 @@ use linkedin_api::models::NotificationCardsResponse;
 use linkedin_api::urn::{extract_activity_urn_from_url, find_fsd_profile_urn};
 
 use crate::error::{CliError, CliResult};
+use crate::list_cache::{row_by_number, with_list_start};
 use crate::session::load_session_client;
 use crate::util::{print_paging_header, truncate_with_ellipsis};
 
@@ -15,7 +16,7 @@ pub async fn cmd_notifications_list(start: u32, count: u32, raw_json: bool) -> C
 
     let value = client.get_notifications(start, count).await?;
 
-    save_notifications_cache(&value)?;
+    save_notifications_cache(&value, start)?;
 
     if raw_json {
         let pretty = serde_json::to_string_pretty(&value)?;
@@ -57,10 +58,6 @@ pub async fn cmd_notifications_list(start: u32, count: u32, raw_json: bool) -> C
 /// against a captured response, so the handler walks all entries
 /// permissively and surfaces any URN it finds.
 pub async fn cmd_notifications_mentions(index: usize, raw_json: bool) -> CliResult<()> {
-    if index == 0 {
-        return Err(CliError::Other("index must be >= 1".to_string()));
-    }
-
     let cache = load_notifications_cache()?;
     let card = cached_notification_at(&cache, index)?;
     let activity_urn = linkedin_api::urn::ActivityUrn::from(activity_urn_for_card(card, index)?);
@@ -79,6 +76,7 @@ pub async fn cmd_notifications_mentions(index: usize, raw_json: bool) -> CliResu
     Ok(())
 }
 
+/// Find the cached notification that was listed as `[index]`.
 fn cached_notification_at(
     cache: &serde_json::Value,
     index: usize,
@@ -89,13 +87,7 @@ fn cached_notification_at(
         .ok_or_else(|| {
             CliError::Other("cached notifications response has no elements array".to_string())
         })?;
-    elements.get(index - 1).ok_or_else(|| {
-        CliError::Input(format!(
-            "index {} out of range (cached notifications has {} items)",
-            index,
-            elements.len()
-        ))
-    })
+    row_by_number(cache, elements, index, "notifications list")
 }
 
 fn activity_urn_for_card(card: &serde_json::Value, index: usize) -> CliResult<String> {
@@ -301,13 +293,14 @@ fn notifications_cache_path() -> CliResult<std::path::PathBuf> {
     Ok(data_dir.join("linkedin").join("last_notifications.json"))
 }
 
-fn save_notifications_cache(value: &serde_json::Value) -> CliResult<()> {
+/// Save a notifications page together with the `--start` it was fetched with.
+fn save_notifications_cache(value: &serde_json::Value, start: u32) -> CliResult<()> {
     let path = notifications_cache_path()?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| CliError::Other(format!("failed to create cache dir: {e}")))?;
     }
-    let json = serde_json::to_string(value)
+    let json = serde_json::to_string(&with_list_start(value, start))
         .map_err(|e| CliError::Other(format!("failed to serialize notifications cache: {e}")))?;
     std::fs::write(&path, json)
         .map_err(|e| CliError::Other(format!("failed to write notifications cache: {e}")))?;
@@ -378,5 +371,21 @@ mod tests {
             "commentary": { "text": { "text": "Plain post, no mentions" } }
         });
         assert!(collect_post_mentions(&post).is_empty());
+    }
+
+    #[test]
+    fn notification_number_from_a_later_page_picks_the_card_that_shows_it() {
+        let response = json!({"elements": [{"id": "sixth"}, {"id": "seventh"}]});
+        let cache = with_list_start(&response, 5);
+
+        assert_eq!(cached_notification_at(&cache, 6).unwrap()["id"], "sixth");
+        assert_eq!(cached_notification_at(&cache, 7).unwrap()["id"], "seventh");
+        for number in [0, 1, 5, 8] {
+            let err = cached_notification_at(&cache, number).unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                format!("number {number} is out of range (last notifications list shows 6 to 7)")
+            );
+        }
     }
 }
