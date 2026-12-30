@@ -4,6 +4,7 @@ use linkedin_api::client::{ConversationCategory, LinkedInClient};
 use linkedin_api::models::{ConnectionsResponse, Paging};
 use linkedin_api::urn::{ConversationUrn, ProfileUrn};
 
+use crate::connections::accept_command;
 use crate::error::{CliError, CliResult};
 use crate::graphql_print::{print_graphql_conversation, print_graphql_message};
 use crate::session::load_session_client;
@@ -255,10 +256,7 @@ fn print_inbox_invitation(index: usize, inv: &Value) {
         println!("      {}", truncate_with_ellipsis(headline, 60));
     }
     if !invitation_id.is_empty() {
-        println!(
-            "      accept: connections accept {} --secret \"{}\"",
-            invitation_id, secret
-        );
+        println!("      accept: {}", accept_command(invitation_id, secret));
     }
 }
 

@@ -579,10 +579,16 @@ fn print_invitation(index: usize, view: &Value) {
     if !invitation_id.is_empty() {
         println!("    id: {}  secret: {}", invitation_id, shared_secret);
         println!(
-            "    accept: connections accept {} --secret \"{}\"",
-            invitation_id, shared_secret
+            "    accept: {}",
+            accept_command(invitation_id, shared_secret)
         );
     }
+}
+
+/// The command that accepts an invitation, as printed under it. It has
+/// `--yes`, because the command refuses without it.
+pub fn accept_command(invitation_id: &str, shared_secret: &str) -> String {
+    format!("connections accept {invitation_id} --secret \"{shared_secret}\" --yes")
 }
 
 /// Print the lines a received and a sent invitation share: name, age and
