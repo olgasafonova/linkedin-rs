@@ -449,10 +449,7 @@ fn check_education(profile: &serde_json::Value) -> Option<serde_json::Value> {
 }
 
 fn check_connections(profile: &serde_json::Value) -> Option<serde_json::Value> {
-    let count = profile
-        .get("networkInfo")
-        .and_then(|n| n.get("connectionsCount").and_then(|v| v.as_u64()))
-        .or_else(|| profile.get("connectionsCount").and_then(|v| v.as_u64()))?;
+    let count = connection_count(profile)?;
     if count >= 50 {
         return None;
     }
@@ -792,20 +789,15 @@ fn network_line(profile: &Value) -> Option<String> {
     }
 }
 
-/// Try `networkInfo.connectionsCount`, then `memberRelationship.connectionsCount`,
-/// then top-level `connectionsCount`.
+/// Connection count, for `profile view` and `profile audit`. LinkedIn fills
+/// `connections.paging.total`. The three `connectionsCount` fields were missing
+/// from the answers checked for `re/profile_fields.md`; they stay as fallbacks.
 fn connection_count(profile: &Value) -> Option<u64> {
-    profile
-        .get("networkInfo")
-        .and_then(|n| n.get("connectionsCount"))
-        .and_then(|v| v.as_u64())
-        .or_else(|| {
-            profile
-                .get("memberRelationship")
-                .and_then(|m| m.get("connectionsCount"))
-                .and_then(|v| v.as_u64())
-        })
-        .or_else(|| profile.get("connectionsCount").and_then(|v| v.as_u64()))
+    let count_at = |path: &str| profile.pointer(path).and_then(Value::as_u64);
+    count_at("/connections/paging/total")
+        .or_else(|| count_at("/networkInfo/connectionsCount"))
+        .or_else(|| count_at("/memberRelationship/connectionsCount"))
+        .or_else(|| count_at("/connectionsCount"))
 }
 
 fn print_summary_urn(profile: &Value) {
@@ -1066,6 +1058,43 @@ mod tests {
 
         let top_level_only = json!({ "followersCount": 8 });
         assert_eq!(follower_count(&top_level_only), Some(8));
+    }
+
+    /// `connections` as LinkedIn sends it: no elements, the number under
+    /// `paging.total`, and no `networkInfo` beside it.
+    #[test]
+    fn profile_view_and_audit_use_the_same_connection_count() {
+        let mut profile = profile_in_live_shape();
+        profile["connections"] = json!({
+            "elements": [],
+            "paging": { "count": 1, "start": 0, "total": 42 }
+        });
+
+        assert_eq!(
+            network_line(&profile).as_deref(),
+            Some("Connections: 42  |  Followers: 1234")
+        );
+        let finding = check_connections(&profile).expect("42 is under the audit's limit of 50");
+        assert_eq!(
+            finding["message"],
+            "Only 42 connections. Growing your network improves visibility."
+        );
+    }
+
+    #[test]
+    fn connection_count_falls_back_to_the_older_places() {
+        let older_places = [
+            json!({ "networkInfo": { "connectionsCount": 7 } }),
+            json!({ "memberRelationship": { "connectionsCount": 7 } }),
+            json!({ "connectionsCount": 7 }),
+        ];
+        for mut profile in older_places {
+            assert_eq!(connection_count(&profile), Some(7), "{profile}");
+            assert!(check_connections(&profile).is_some(), "{profile}");
+
+            profile["connections"] = json!({ "paging": { "total": 42 } });
+            assert_eq!(connection_count(&profile), Some(42), "{profile}");
+        }
     }
 
     #[test]

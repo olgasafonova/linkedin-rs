@@ -5,7 +5,7 @@ use serde_json::Value;
 use crate::error::{EndpointOutcome, Error, ProfileResolutionFailure, ResolutionAttempt};
 use crate::urn::ProfileUrn;
 
-use super::internal::{graphql_params, restli_encode_string, unwrap_graphql};
+use super::internal::{check_graphql_errors, graphql_params, restli_encode_string, unwrap_graphql};
 use super::{LinkedInClient, BASE_URL};
 
 /// Endpoint labels used in [`ResolutionAttempt`] records. Kept short and
@@ -38,6 +38,10 @@ impl std::fmt::Display for Slug<'_> {
 
 impl LinkedInClient {
     /// Fetch a user's full profile by public identifier (vanity URL slug).
+    ///
+    /// The profile is returned even when LinkedIn reports errors from a
+    /// sub-part of it, as it does for the signed-in member's own profile.
+    /// That sub-part is then incomplete. See `re/profile_fields.md`.
     pub async fn get_profile(&self, public_id: &str) -> Result<Value, Error> {
         self.profile_query_first(
             public_id,
@@ -60,7 +64,8 @@ impl LinkedInClient {
 
     /// Shared GraphQL profile query that takes a single string variable
     /// (`memberIdentity` for plain reads, `vanityName` for visits) and
-    /// returns the first element of the resulting collection.
+    /// returns the first element of the resulting collection. The choice
+    /// between profile and error is made in [`first_profile`].
     async fn profile_query_first(
         &self,
         public_id: &str,
@@ -70,23 +75,7 @@ impl LinkedInClient {
         let restli_id = restli_encode_string(public_id);
         let variables = format!("({}:{})", var_name, restli_id);
         let params = graphql_params(&variables, query_id, "ProfilesByMemberIdentity");
-        let mut raw = self.graphql_get(&params).await?;
-        if let Some(first) =
-            raw.pointer_mut("/data/identityDashProfilesByMemberIdentity/elements/0")
-        {
-            return Ok(first.take());
-        }
-        // Error path only: report a missing envelope key with the usual
-        // unwrap_graphql message before falling back to the elements[0] one.
-        unwrap_graphql(raw.clone(), "identityDashProfilesByMemberIdentity")?;
-        Err(Error::Api {
-            status: 0,
-            body: format!(
-                "unexpected GraphQL response shape (missing elements[0] in identityDashProfilesByMemberIdentity): {}",
-                serde_json::to_string(&raw).unwrap_or_default()
-            ),
-            correlation_id: None,
-        })
+        first_profile(self.graphql_get_partial(&params).await?)
     }
 
     /// Fetch the authenticated user's own profile (`/voyager/api/me`).
@@ -371,6 +360,36 @@ impl LinkedInClient {
     }
 }
 
+/// Take the first profile out of a raw `ProfilesByMemberIdentity` answer.
+///
+/// For the signed-in member LinkedIn sends the whole profile beside errors
+/// from its `profileProjects` part, so errors alone don't fail the lookup.
+/// Beside errors, though, only an element with an `entityUrn` counts as a
+/// profile. Otherwise the GraphQL errors are returned: a "no element" error
+/// (status 0) would read as an empty answer in [`EndpointOutcome`], and the
+/// resolver could then report a failed lookup as "not found".
+fn first_profile(mut raw: Value) -> Result<Value, Error> {
+    let graphql_errors = check_graphql_errors(&raw);
+    let first = raw
+        .pointer_mut("/data/identityDashProfilesByMemberIdentity/elements/0")
+        .filter(|first| graphql_errors.is_ok() || first["entityUrn"].is_string());
+    if let Some(first) = first {
+        return Ok(first.take());
+    }
+    graphql_errors?;
+    // Error path only: report a missing envelope key with the usual
+    // unwrap_graphql message before falling back to the elements[0] one.
+    unwrap_graphql(raw.clone(), "identityDashProfilesByMemberIdentity")?;
+    Err(Error::Api {
+        status: 0,
+        body: format!(
+            "unexpected GraphQL response shape (missing elements[0] in identityDashProfilesByMemberIdentity): {}",
+            serde_json::to_string(&raw).unwrap_or_default()
+        ),
+        correlation_id: None,
+    })
+}
+
 /// Record one failed resolver step, or bail out of the whole resolver.
 ///
 /// Returns `Err` only for errors that are facts about the *session* rather
@@ -528,6 +547,92 @@ mod tests {
     fn preload_extractor_returns_none_when_slug_absent() {
         let html = r#"&quot;publicIdentifier&quot;:&quot;someone-else&quot;"#;
         assert!(extract_profile_urn_from_preload_html(html, Slug("missing")).is_none());
+    }
+
+    // ----- raw answer to profile -----
+
+    /// A profile answer with these `elements`, plus the error LinkedIn sent
+    /// for the signed-in member's own profile on 30-12-2026.
+    fn answer_with_errors(elements: Value) -> Value {
+        serde_json::json!({
+            "data": { "identityDashProfilesByMemberIdentity": { "elements": elements } },
+            "errors": [{
+                "message": "Internal error fetching data from downstream.",
+                "path": [
+                    "identityDashProfilesByMemberIdentity", "elements", 0,
+                    "profileProjects", "elements", 0, "contributorsResolutionResults"
+                ]
+            }]
+        })
+    }
+
+    fn api_status_and_body(err: Error) -> (u16, String) {
+        match err {
+            Error::Api { status, body, .. } => (status, body),
+            other => panic!("expected Error::Api, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn first_profile_accepts_a_profile_beside_errors_from_a_sub_part() {
+        let profile = serde_json::json!({
+            "entityUrn": "urn:li:fsd_profile:ACoAAA111",
+            "headline": "Engineer",
+            "connections": { "elements": [], "paging": { "count": 1, "start": 0, "total": 42 } },
+            "profileProjects": { "elements": [{ "contributorsResolutionResults": null }] }
+        });
+        let raw = answer_with_errors(serde_json::json!([profile.clone()]));
+        let got = first_profile(raw).expect("profile is in data");
+        assert_eq!(got, profile);
+    }
+
+    #[test]
+    fn first_profile_returns_the_graphql_errors_when_no_profile_came() {
+        let no_profile = [
+            serde_json::json!([]),
+            serde_json::json!([null]),
+            serde_json::json!([{ "entityUrn": null, "headline": null }]),
+        ];
+        for elements in no_profile {
+            let err = first_profile(answer_with_errors(elements.clone())).unwrap_err();
+            let mut attempts = all_absent();
+            attempts[2] = ResolutionAttempt::from_error(ENDPOINT_GRAPHQL, &err);
+
+            assert_eq!(
+                api_status_and_body(err),
+                (
+                    200,
+                    "GraphQL errors: Internal error fetching data from downstream.".to_string()
+                ),
+                "elements={elements}"
+            );
+            assert_eq!(
+                classify_resolution_failure(&attempts, Some(false)),
+                ProfileResolutionFailure::Inconclusive,
+                "a failed lookup must not turn into not-found, elements={elements}"
+            );
+        }
+    }
+
+    #[test]
+    fn first_profile_without_errors_names_the_missing_part() {
+        let cases = [
+            (
+                serde_json::json!({
+                    "data": { "identityDashProfilesByMemberIdentity": { "elements": [] } }
+                }),
+                "(missing elements[0] in identityDashProfilesByMemberIdentity)",
+            ),
+            (
+                serde_json::json!({ "data": {} }),
+                "(missing data.identityDashProfilesByMemberIdentity)",
+            ),
+        ];
+        for (raw, expected) in cases {
+            let (status, body) = api_status_and_body(first_profile(raw).unwrap_err());
+            assert_eq!(status, 0);
+            assert!(body.contains(expected), "{body}");
+        }
     }
 
     // ----- resolution failure classification -----
