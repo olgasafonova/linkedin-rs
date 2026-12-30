@@ -105,7 +105,9 @@ under `invitation`, and there is no `sharedSecret` anywhere in the answer.
 
 The older `relationships/sentInvitationViewsV2?q=invitationType&invitationType=CONNECTION`
 still works too and returned the same 24. Its elements do have a
-`sharedSecret`, and it is the word `dummy` on every one.
+`sharedSecret`, and it is the word `dummy` on every one. It is also the only one
+of the two that shows the note you sent: `invitation.message` holds the text,
+and `invitation.customMessage` is true or false.
 
 ## Accepting an Invitation
 

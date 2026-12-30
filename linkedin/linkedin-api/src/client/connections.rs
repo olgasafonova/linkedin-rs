@@ -100,9 +100,8 @@ fn accept_body(shared_secret: &str) -> Value {
     })
 }
 
-/// Body of a connection request. The note goes in `customMessage`; an
-/// invitation with a note has not been checked live yet. See
-/// `re/connection_request.md`.
+/// Body of a connection request. The note goes in `customMessage`, checked
+/// live on 30-12-2026. See `re/connection_request.md`.
 fn invite_body(profile_urn: &ProfileUrn, note: Option<&str>) -> Value {
     let mut body = serde_json::json!({
         "invitee": {
