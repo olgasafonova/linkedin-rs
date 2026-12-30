@@ -5,6 +5,7 @@ use linkedin_api::urn::extract_activity_urn;
 
 use crate::connections::cmd_connections_invite;
 use crate::error::{CliError, CliResult};
+use crate::list_cache::{row_by_number, with_list_start};
 use crate::profile::cmd_profile_view;
 use crate::session::load_session_client;
 use crate::util::{print_paging_header, truncate_with_ellipsis};
@@ -23,7 +24,7 @@ pub async fn cmd_search_people(
 
     let value = client.search_people(keywords, start, count).await?;
 
-    if let Err(e) = save_search_cache("people", &value) {
+    if let Err(e) = save_search_cache("people", &value, start) {
         eprintln!("warning: failed to cache search results: {e}");
     }
 
@@ -152,13 +153,14 @@ fn search_cache_path(kind: &str) -> CliResult<std::path::PathBuf> {
         .join(format!("last_search_{}.json", kind)))
 }
 
-fn save_search_cache(kind: &str, value: &Value) -> CliResult<()> {
+/// Save a search page together with the `--start` it was fetched with.
+fn save_search_cache(kind: &str, value: &Value, start: u32) -> CliResult<()> {
     let path = search_cache_path(kind)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| CliError::Other(format!("failed to create cache dir: {e}")))?;
     }
-    let json = serde_json::to_string(value)
+    let json = serde_json::to_string(&with_list_start(value, start))
         .map_err(|e| CliError::Other(format!("failed to serialize search cache: {e}")))?;
     std::fs::write(&path, json)
         .map_err(|e| CliError::Other(format!("failed to write search cache: {e}")))?;
@@ -214,22 +216,24 @@ fn iter_cluster_items<'a>(
         .filter_map(move |wrapper| wrapper.get("item").and_then(|i| i.get(kind)))
 }
 
-/// Find the Nth (1-based) item of `kind` from a cached search payload.
+/// Load the item of the last `cache_kind` search that was listed as `[index]`.
 fn nth_cached_item(cache_kind: &str, item_kind: &str, index: usize) -> CliResult<Value> {
-    let cache = load_search_cache(cache_kind)?;
-    let resp = parse_search_response(&cache)?;
-    let items: Vec<Value> = iter_cluster_items(&resp, item_kind).cloned().collect();
-    if index == 0 || index > items.len() {
-        return Err(CliError::Other(format!(
-            "index {} out of range (search has {} results)",
-            index,
-            items.len()
-        )));
-    }
-    Ok(items[index - 1].clone())
+    search_item_at(
+        &load_search_cache(cache_kind)?,
+        item_kind,
+        index,
+        &format!("{cache_kind} search"),
+    )
 }
 
-/// Extract the Nth post's activity URN from cached search results.
+/// Find the `item_kind` item of a cached search page that was listed as `[index]`.
+fn search_item_at(cache: &Value, item_kind: &str, index: usize, list: &str) -> CliResult<Value> {
+    let resp = parse_search_response(cache)?;
+    let items: Vec<&Value> = iter_cluster_items(&resp, item_kind).collect();
+    row_by_number(cache, &items, index, list).map(|item| (*item).clone())
+}
+
+/// Activity URN of the post that was listed as `[index]` in the last posts search.
 fn resolve_search_post_urn(index: usize) -> CliResult<linkedin_api::urn::ActivityUrn> {
     let sfu = nth_cached_item("posts", "searchFeedUpdate", index)?;
     let update = sfu.get("update").unwrap_or(&sfu);
@@ -268,7 +272,7 @@ fn coerce_activity_urn(s: &str) -> Option<String> {
     }
 }
 
-/// Extract the Nth person's profile slug from cached people search results.
+/// Profile slug of the person who was listed as `[index]` in the last people search.
 fn resolve_search_person_slug(index: usize) -> CliResult<String> {
     let entity = nth_cached_item("people", "entityResult", index)?;
     entity
@@ -305,7 +309,7 @@ pub async fn cmd_search_posts(
 
     let value = client.search_content(keywords, start, count).await?;
 
-    if let Err(e) = save_search_cache("posts", &value) {
+    if let Err(e) = save_search_cache("posts", &value, start) {
         eprintln!("warning: failed to cache search results: {e}");
     }
 
@@ -331,10 +335,6 @@ pub async fn cmd_search_posts(
 
 /// Handle `search react <index> [--type LIKE] [--json]`.
 pub async fn cmd_search_react(index: usize, reaction_type: &str, raw_json: bool) -> CliResult<()> {
-    if index == 0 {
-        return Err(CliError::Other("index must be >= 1".to_string()));
-    }
-
     let activity_urn = resolve_search_post_urn(index)?;
     let rt_upper = reaction_type.to_uppercase();
     let (client, _path) = load_session_client()?;
@@ -352,10 +352,6 @@ pub async fn cmd_search_react(index: usize, reaction_type: &str, raw_json: bool)
 
 /// Handle `search view <index> [--json]`.
 pub async fn cmd_search_view(index: usize, raw_json: bool) -> CliResult<()> {
-    if index == 0 {
-        return Err(CliError::Other("index must be >= 1".to_string()));
-    }
-
     let slug = resolve_search_person_slug(index)?;
     eprintln!("Loading profile '{}'...", slug);
     cmd_profile_view(&slug, raw_json, false).await
@@ -374,10 +370,6 @@ pub async fn cmd_search_invite(
     message: Option<&str>,
     raw_json: bool,
 ) -> CliResult<()> {
-    if index == 0 {
-        return Err(CliError::Other("index must be >= 1".to_string()));
-    }
-
     let target = resolve_search_person_target(index)?;
     eprintln!(
         "Inviting {} via cached search result #{}",
@@ -502,6 +494,7 @@ fn social_counts(update: &Value) -> (u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn search_target_prefers_entity_urn() {
@@ -532,5 +525,34 @@ mod tests {
             name: None,
         };
         assert_eq!(target.label(), "jane-doe");
+    }
+
+    /// The reported case: after `search people --start 5`, 6 took person 11.
+    #[test]
+    fn search_number_from_a_later_page_picks_the_result_that_shows_it() {
+        for (item_kind, list) in [
+            ("entityResult", "people search"),
+            ("searchFeedUpdate", "posts search"),
+        ] {
+            let items: Vec<Value> = (6..=15)
+                .map(|n| json!({"item": {item_kind: {"id": n}}}))
+                .collect();
+            // Two clusters: numbering runs on from one to the next.
+            let (first, second) = items.split_at(4);
+            let response = json!({"elements": [{"items": first}, {"items": second}]});
+            let cache = with_list_start(&response, 5);
+
+            for number in [6, 10, 15] {
+                let item = search_item_at(&cache, item_kind, number, list).unwrap();
+                assert_eq!(item["id"], number);
+            }
+            for number in [0, 1, 5, 16] {
+                let err = search_item_at(&cache, item_kind, number, list).unwrap_err();
+                assert_eq!(
+                    err.to_string(),
+                    format!("number {number} is out of range (last {list} shows 6 to 15)")
+                );
+            }
+        }
     }
 }
