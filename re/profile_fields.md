@@ -60,5 +60,24 @@ inside one sub-part, the contributors of a project:
 
 So `get_profile` and `visit_profile` use `graphql_get_partial` and return the
 profile when it has an `entityUrn`. Without one, the caller gets the GraphQL
-errors. The client treats this error text as temporary and asks 3 more times
-first, so a profile that always comes with it takes about 7 seconds longer.
+errors.
+
+### Which errors are worth a retry
+
+The same error text also stands for passing problems. Six answers for the own
+profile and six for another member's, one request each, on 30-12-2026:
+
+| Part that failed | Own profile | Other profile |
+|---|---|---|
+| `profileProjects`, contributors | 6 of 6 | 0 of 6 |
+| `profileRingStatusCollection` (ring around the photo) | 2 of 6 | 2 of 6 |
+| `memberRelationship` | 2 of 6 | 0 of 6 |
+| `profilePositionGroups` | 1 of 6 | 0 of 6 |
+| `profileVideoPreview` | 0 of 6 | 1 of 6 |
+
+So the client normally asks up to 3 more times, with pauses of 1, 2 and 4
+seconds. It stops as soon as contributors failed and nothing else did except
+perhaps the ring (`only_unread_parts_failed` in
+`linkedin-api/src/client/profile.rs`): the contributors fail every time, and
+nothing in `li` reads these two parts. In `--json` output of such a profile the
+ring can therefore be null. A failed ring on its own is still retried.

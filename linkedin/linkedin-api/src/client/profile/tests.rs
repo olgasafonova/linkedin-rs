@@ -52,6 +52,83 @@ fn answer_with_errors(elements: Value) -> Value {
     })
 }
 
+/// A profile with one project, and an error for each of these paths below it.
+fn profile_with_errors_at(paths: &[Value]) -> Value {
+    let errors: Vec<Value> = paths
+        .iter()
+        .map(|below| {
+            let mut path = vec![
+                Value::from("identityDashProfilesByMemberIdentity"),
+                Value::from("elements"),
+                Value::from(0),
+            ];
+            path.extend(below.as_array().into_iter().flatten().cloned());
+            serde_json::json!({
+                "message": "Internal error fetching data from downstream.",
+                "path": path
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "data": { "identityDashProfilesByMemberIdentity": { "elements": [{
+            "entityUrn": "urn:li:fsd_profile:ACoAAA111",
+            "profileProjects": { "elements": [{ "contributorsResolutionResults": [null] }] },
+            "profileRingStatusCollection": null
+        }] } },
+        "errors": errors
+    })
+}
+
+fn contributor_path(project: u64) -> Value {
+    serde_json::json!([
+        "profileProjects",
+        "elements",
+        project,
+        "contributorsResolutionResults",
+        0,
+        "standardizedContributor",
+        "profile"
+    ])
+}
+
+#[test]
+fn own_profile_is_good_enough_when_only_contributors_and_the_ring_failed() {
+    let ring = serde_json::json!(["profileRingStatusCollection"]);
+    for paths in [
+        vec![contributor_path(0)],
+        vec![ring.clone(), contributor_path(0), contributor_path(0)],
+    ] {
+        let answer = profile_with_errors_at(&paths);
+        assert!(only_unread_parts_failed(&answer), "{answer}");
+    }
+}
+
+#[test]
+fn profile_is_worth_a_retry_when_something_else_failed() {
+    let ring = serde_json::json!(["profileRingStatusCollection"]);
+    let positions = serde_json::json!(["profilePositionGroups", "elements", 0]);
+    let relationship = serde_json::json!(["memberRelationship"]);
+    for paths in [
+        // As for another member: the ring usually comes with the next answer.
+        vec![ring],
+        vec![contributor_path(0), positions],
+        vec![contributor_path(0), relationship],
+        // The project that the error is about did not arrive.
+        vec![contributor_path(7)],
+    ] {
+        let answer = profile_with_errors_at(&paths);
+        assert!(!only_unread_parts_failed(&answer), "{answer}");
+    }
+
+    let mut no_path = profile_with_errors_at(&[contributor_path(0)]);
+    no_path["errors"][0]["path"] = Value::Null;
+    assert!(!only_unread_parts_failed(&no_path));
+
+    let mut no_profile = profile_with_errors_at(&[contributor_path(0)]);
+    no_profile["data"]["identityDashProfilesByMemberIdentity"]["elements"][0] = Value::Null;
+    assert!(!only_unread_parts_failed(&no_profile));
+}
+
 fn api_status_and_body(err: Error) -> (u16, String) {
     match err {
         Error::Api { status, body, .. } => (status, body),

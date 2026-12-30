@@ -337,8 +337,23 @@ impl LinkedInClient {
     /// with errors and no `data` still fails, and transient errors are
     /// still retried.
     pub async fn graphql_get_partial(&self, query_params: &str) -> Result<Value, Error> {
-        self.graphql_get_with(query_params, GraphqlErrorPolicy::AllowPartial)
+        self.graphql_get_partial_until(query_params, |_| false)
             .await
+    }
+
+    /// Like [`graphql_get_partial`](Self::graphql_get_partial), but stops
+    /// retrying as soon as `good_enough` says yes to an answer with `data`
+    /// and `errors`. For queries where some errors come back on every try.
+    async fn graphql_get_partial_until(
+        &self,
+        query_params: &str,
+        good_enough: fn(&Value) -> bool,
+    ) -> Result<Value, Error> {
+        self.graphql_get_with(
+            query_params,
+            GraphqlErrorPolicy::AllowPartial { good_enough },
+        )
+        .await
     }
 
     async fn graphql_get_with(
@@ -358,9 +373,10 @@ impl LinkedInClient {
                 .send()
                 .await?;
             let json = check_response(resp).await?;
-            match check_graphql_errors(&json) {
-                Ok(()) => return Ok(json),
-                Err(e) if is_retriable_graphql_error(&e) && attempt < MAX_RETRIES => {
+            match judge_graphql_answer(&json, policy, attempt < MAX_RETRIES) {
+                GraphqlVerdict::Accept => return Ok(json),
+                GraphqlVerdict::Fail(e) => return Err(e),
+                GraphqlVerdict::Retry => {
                     let delay = graphql_retry_delay(attempt);
                     eprintln!(
                         "GraphQL transient error -- retrying in {:.1}s (attempt {}/{})",
@@ -371,10 +387,6 @@ impl LinkedInClient {
                     tokio::time::sleep(delay).await;
                     attempt += 1;
                 }
-                Err(_) if policy == GraphqlErrorPolicy::AllowPartial && has_graphql_data(&json) => {
-                    return Ok(json)
-                }
-                Err(e) => return Err(e),
             }
         }
     }
@@ -614,10 +626,47 @@ async fn decode_graphql_post_success(resp: reqwest::Response) -> GraphqlPostResu
 }
 
 /// Whether a failed GraphQL GET may still hand back its `data`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum GraphqlErrorPolicy {
     Strict,
-    AllowPartial,
+    /// Hand the data back after the last retry, or at once when it is
+    /// `good_enough`.
+    AllowPartial {
+        good_enough: fn(&Value) -> bool,
+    },
+}
+
+/// What to do with one answer to a GraphQL GET.
+#[derive(Debug)]
+enum GraphqlVerdict {
+    Accept,
+    Retry,
+    Fail(Error),
+}
+
+fn judge_graphql_answer(
+    json: &Value,
+    policy: GraphqlErrorPolicy,
+    may_retry: bool,
+) -> GraphqlVerdict {
+    let Err(error) = check_graphql_errors(json) else {
+        return GraphqlVerdict::Accept;
+    };
+    let without_the_data = if may_retry && is_retriable_graphql_error(&error) {
+        GraphqlVerdict::Retry
+    } else {
+        GraphqlVerdict::Fail(error)
+    };
+    let GraphqlErrorPolicy::AllowPartial { good_enough } = policy else {
+        return without_the_data;
+    };
+    if !has_graphql_data(json) {
+        return without_the_data;
+    }
+    match without_the_data {
+        GraphqlVerdict::Retry if !good_enough(json) => GraphqlVerdict::Retry,
+        _ => GraphqlVerdict::Accept,
+    }
 }
 
 /// True when the response's `data` object holds at least one non-null value.
@@ -823,6 +872,45 @@ mod tests {
             serde_json::json!({"data": {"k": null}}),
         ] {
             assert!(!has_graphql_data(&empty), "{empty}");
+        }
+    }
+
+    const STRICT: GraphqlErrorPolicy = GraphqlErrorPolicy::Strict;
+    const PARTIAL: GraphqlErrorPolicy = GraphqlErrorPolicy::AllowPartial {
+        good_enough: |_| false,
+    };
+    const PARTIAL_AT_ONCE: GraphqlErrorPolicy = GraphqlErrorPolicy::AllowPartial {
+        good_enough: |_| true,
+    };
+
+    /// The verdict on an answer with a passing error, as one word.
+    fn verdict(data: Value, policy: GraphqlErrorPolicy, may_retry: bool) -> &'static str {
+        let message = "Internal error fetching data from downstream.";
+        let answer = serde_json::json!({"data": data, "errors": [{"message": message}]});
+        match judge_graphql_answer(&answer, policy, may_retry) {
+            GraphqlVerdict::Accept => "accept",
+            GraphqlVerdict::Retry => "retry",
+            GraphqlVerdict::Fail(_) => "fail",
+        }
+    }
+
+    #[test]
+    fn answer_with_data_and_a_passing_error_is_retried_unless_it_is_good_enough() {
+        let data = serde_json::json!({"profiles": {"elements": [{}]}});
+        assert_eq!(verdict(data.clone(), STRICT, true), "retry");
+        assert_eq!(verdict(data.clone(), PARTIAL, true), "retry");
+        assert_eq!(verdict(data.clone(), PARTIAL_AT_ONCE, true), "accept");
+
+        assert_eq!(verdict(data.clone(), STRICT, false), "fail");
+        assert_eq!(verdict(data.clone(), PARTIAL, false), "accept");
+        assert_eq!(verdict(data, PARTIAL_AT_ONCE, false), "accept");
+    }
+
+    #[test]
+    fn answer_without_data_is_never_accepted() {
+        for policy in [STRICT, PARTIAL, PARTIAL_AT_ONCE] {
+            assert_eq!(verdict(Value::Null, policy, true), "retry");
+            assert_eq!(verdict(Value::Null, policy, false), "fail");
         }
     }
 

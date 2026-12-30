@@ -75,7 +75,10 @@ impl LinkedInClient {
         let restli_id = restli_encode_string(public_id);
         let variables = format!("({}:{})", var_name, restli_id);
         let params = graphql_params(&variables, query_id, "ProfilesByMemberIdentity");
-        first_profile(self.graphql_get_partial(&params).await?)
+        let raw = self
+            .graphql_get_partial_until(&params, only_unread_parts_failed)
+            .await?;
+        first_profile(raw)
     }
 
     /// Fetch the authenticated user's own profile (`/voyager/api/me`).
@@ -358,6 +361,51 @@ impl LinkedInClient {
             .map(ProfileUrn::new)
             .ok_or_else(|| no_urn_in_payload(ENDPOINT_PRELOAD, Slug(public_id)))
     }
+}
+
+/// The contributors of a project. For the signed-in member's own profile
+/// their errors come back on every try, so no retry gives a clean answer.
+const CONTRIBUTORS: &str = "contributorsResolutionResults";
+
+/// The ring around the profile photo. It fails now and then, on any profile.
+const PHOTO_RING: &str = "profileRingStatusCollection";
+
+/// True when waiting for a better profile answer is pointless: contributors
+/// failed, and nothing else did except perhaps the photo ring. Nothing in
+/// `li` reads these two. A failed ring alone is worth a retry, because it
+/// usually comes with the next answer. Measured in `re/profile_fields.md`.
+fn only_unread_parts_failed(answer: &Value) -> bool {
+    let Some(errors) = answer["errors"].as_array() else {
+        return false;
+    };
+    let failed_parts: Vec<Option<&str>> = errors
+        .iter()
+        .map(|error| failed_unread_part(answer, error))
+        .collect();
+    failed_parts.contains(&Some(CONTRIBUTORS)) && !failed_parts.contains(&None)
+}
+
+/// The unread part that an error lies in. `None` when it lies elsewhere, or
+/// when the object that part belongs to did not arrive.
+fn failed_unread_part(answer: &Value, error: &Value) -> Option<&'static str> {
+    let path = error["path"].as_array()?;
+    let (depth, part) = path.iter().enumerate().find_map(|(depth, step)| {
+        let part = [CONTRIBUTORS, PHOTO_RING].into_iter().find(|p| step == p)?;
+        Some((depth, part))
+    })?;
+    follow_graphql_path(answer, &path[..depth])?
+        .is_object()
+        .then_some(part)
+}
+
+/// Follow the `path` of a GraphQL error, field names and list positions,
+/// into the answer's `data`.
+fn follow_graphql_path<'a>(answer: &'a Value, path: &[Value]) -> Option<&'a Value> {
+    path.iter()
+        .try_fold(&answer["data"], |node, step| match step.as_u64() {
+            Some(position) => node.get(usize::try_from(position).ok()?),
+            None => node.get(step.as_str()?),
+        })
 }
 
 /// Take the first profile out of a raw `ProfilesByMemberIdentity` answer.
