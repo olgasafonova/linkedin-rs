@@ -194,7 +194,7 @@ pub enum FeedAction {
     /// React to a post (like, celebrate, etc.)
     ///
     /// WARNING: This places a REAL reaction visible to the post's author
-    /// and their network. Use --yes to skip the confirmation prompt.
+    /// and their network. Without --yes nothing is sent.
     React {
         /// Post/activity URN, or the number shown in the last `feed list`
         post_urn: String,
@@ -203,7 +203,7 @@ pub enum FeedAction {
         #[arg(long = "type", default_value = "LIKE")]
         reaction_type: String,
 
-        /// Skip confirmation prompt (required for non-interactive use)
+        /// Confirm the action. Without this flag the command refuses.
         #[arg(long)]
         yes: bool,
 
@@ -227,7 +227,7 @@ pub enum FeedAction {
     /// Comment on a feed post
     ///
     /// WARNING: This creates a REAL COMMENT on a LinkedIn post.
-    /// Use --yes to skip the confirmation prompt.
+    /// Without --yes nothing is sent.
     Comment {
         /// Post/activity URN, or the number shown in the last `feed list`
         post_urn: String,
@@ -240,7 +240,7 @@ pub enum FeedAction {
         #[arg(long = "as-org")]
         as_org: Option<String>,
 
-        /// Skip confirmation prompt (required for non-interactive use)
+        /// Confirm the action. Without this flag the command refuses.
         #[arg(long)]
         yes: bool,
 
@@ -309,7 +309,7 @@ pub enum FeedAction {
     /// Create a new text post on your LinkedIn feed
     ///
     /// WARNING: This creates a REAL PUBLIC post on your LinkedIn account.
-    /// Use --yes to skip the confirmation prompt.
+    /// Without --yes nothing is posted; the command shows what it would post.
     Post {
         /// The text content of the post
         text: String,
@@ -318,7 +318,7 @@ pub enum FeedAction {
         #[arg(long, default_value = "ANYONE")]
         visibility: String,
 
-        /// Skip confirmation prompt (required for non-interactive use)
+        /// Confirm the action. Without this flag the command refuses.
         #[arg(long)]
         yes: bool,
 
@@ -794,7 +794,7 @@ pub enum MessagesAction {
     /// Send a message to a connection (new conversation)
     ///
     /// WARNING: This sends a REAL DIRECT MESSAGE that the recipient will
-    /// see in their LinkedIn inbox. Use --yes to skip the confirmation prompt.
+    /// see in their LinkedIn inbox. Without --yes nothing is sent.
     Send {
         /// LinkedIn public identifier (vanity URL slug, e.g. john-doe-123)
         recipient: String,
@@ -806,7 +806,7 @@ pub enum MessagesAction {
         #[arg(long = "also", value_name = "RECIPIENT")]
         also: Vec<String>,
 
-        /// Skip confirmation prompt (required for non-interactive use)
+        /// Confirm the action. Without this flag the command refuses.
         #[arg(long)]
         yes: bool,
 
@@ -817,7 +817,7 @@ pub enum MessagesAction {
     /// Reply to an existing conversation thread
     ///
     /// WARNING: This sends a REAL MESSAGE in a LinkedIn conversation.
-    /// Use --yes to skip the confirmation prompt.
+    /// Without --yes nothing is sent.
     Reply {
         /// Conversation ID (from `messages list`, e.g. 2-abc123)
         conversation_id: String,
@@ -825,7 +825,7 @@ pub enum MessagesAction {
         /// The reply text
         message: String,
 
-        /// Skip confirmation prompt
+        /// Confirm the action. Without this flag the command refuses.
         #[arg(long)]
         yes: bool,
 
@@ -864,6 +864,40 @@ mod tests {
         ] {
             assert_eq!(yes_flag(&format!("{line} --yes")), Ok(true), "{line}");
             assert_eq!(yes_flag(line), Ok(false), "{line}");
+        }
+    }
+
+    /// Every command with a `--yes` flag, with its full help text.
+    fn help_of_commands_with_yes(command: &clap::Command, path: &str) -> Vec<(String, String)> {
+        let path = format!("{path} {}", command.get_name());
+        let own = command
+            .get_arguments()
+            .any(|arg| arg.get_id() == "yes")
+            .then(|| {
+                let help = command.clone().render_long_help().to_string();
+                (path.trim().to_string(), help)
+            });
+        own.into_iter()
+            .chain(
+                command
+                    .get_subcommands()
+                    .flat_map(|sub| help_of_commands_with_yes(sub, &path)),
+            )
+            .collect()
+    }
+
+    /// No command asks a question: without `--yes` it refuses.
+    #[test]
+    fn help_of_every_command_with_yes_says_it_refuses_without_it() {
+        let commands = help_of_commands_with_yes(&Cli::command(), "");
+        assert_eq!(commands.len(), 11, "{commands:?}");
+        for (command, help) in commands {
+            assert!(
+                help.contains("Confirm the action. Without this flag the command refuses"),
+                "{command}: {help}"
+            );
+            assert!(help.contains("Without --yes "), "{command}: {help}");
+            assert!(!help.contains("prompt"), "{command}: {help}");
         }
     }
 }
