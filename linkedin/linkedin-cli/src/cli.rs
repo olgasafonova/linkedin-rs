@@ -867,6 +867,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_accept_command_printed_under_an_invitation_has_yes() {
+        let printed = crate::connections::accept_command("7000000000000000001", "abc123");
+        assert_eq!(yes_flag(&format!("li {printed}")), Ok(true), "{printed}");
+    }
+
     /// Every command with a `--yes` flag, with its full help text.
     fn help_of_commands_with_yes(command: &clap::Command, path: &str) -> Vec<(String, String)> {
         let path = format!("{path} {}", command.get_name());
