@@ -102,6 +102,16 @@ pub(super) fn check_graphql_errors(json: &Value) -> Result<(), Error> {
     })
 }
 
+/// Follow the `path` of a GraphQL error, field names and list positions,
+/// into the answer's `data`.
+pub(super) fn follow_graphql_path<'a>(answer: &'a Value, path: &[Value]) -> Option<&'a Value> {
+    path.iter()
+        .try_fold(&answer["data"], |node, step| match step.as_u64() {
+            Some(position) => node.get(usize::try_from(position).ok()?),
+            None => node.get(step.as_str()?),
+        })
+}
+
 /// Check an HTTP response for error status codes and parse the body as JSON.
 /// On 401, returns [`Error::Auth`]. On other non-success status codes,
 /// returns [`Error::Api`] with the LinkedIn correlation ID attached when
