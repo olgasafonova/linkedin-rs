@@ -24,7 +24,7 @@ GET /voyager/api/identity/profileUpdatesV2?q=memberShareFeed&profileUrn={encoded
 ### Example
 
 ```
-GET https://www.linkedin.com/voyager/api/identity/profileUpdatesV2?q=memberShareFeed&profileUrn=urn%253Ali%253Afsd_profile%253AACoAAABLusYB-ehcHySYcIqFeM1YX7qDSlcRsL8&moduleKey=member-shares%3Aphone&start=0&count=5
+GET https://www.linkedin.com/voyager/api/identity/profileUpdatesV2?q=memberShareFeed&profileUrn=urn%253Ali%253Afsd_profile%253AACoAAA111&moduleKey=member-shares%3Aphone&start=0&count=5
 Csrf-Token: ajax:...
 Cookie: li_at=...; JSESSIONID="ajax:..."
 ```
