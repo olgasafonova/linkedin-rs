@@ -7,9 +7,14 @@
 #   No args: scans all tracked files
 #   --diff:  scans only staged + unstaged changes (for pre-commit)
 #
-# Exit code: 0 = clean, 1 = findings
+# Exit code: 0 = clean, 1 = findings, 2 = the scan itself failed
+#
+# Works with the bash 3.2 that macOS comes with, and needs only git and grep.
 
 set -euo pipefail
+
+# Compare bytes: in a UTF-8 locale a line with a broken character never matches.
+export LC_ALL=C
 
 FINDINGS=0
 RED='\033[0;31m'
@@ -17,26 +22,36 @@ YELLOW='\033[0;33m'
 GREEN='\033[0;32m'
 NC='\033[0m'
 
-# Directories to skip (gitignored content)
-SKIP_DIRS="secrets|extracted|decompiled|analysis|reports|har|target"
+# What to scan: the whole repo, without gitignored directories and binary files
+SCAN_SCOPE=(':(top)')
+for dir in secrets extracted decompiled analysis reports har target; do
+    SCAN_SCOPE+=(":(top,exclude)$dir/")
+done
+for extension in apk xapk png jpg gif ico woff ttf lock; do
+    SCAN_SCOPE+=(":(top,exclude)*.$extension")
+done
+
+# The three functions below read grep's exit code 1 (no match) as fine. A code
+# above 1 means the search failed; then the script stops instead of passing.
+
+# Search the tracked files. Prints "path:line:text".
+in_files() {
+    git grep -n --no-color -E -e "$1" -- "${SCAN_SCOPE[@]}" || [ $? -eq 1 ] || return 2
+}
+
+# Search the added lines of the diff.
+in_diff() {
+    echo "$ADDED_LINES" | grep -E -e "$1" || [ $? -eq 1 ] || return 2
+}
+
+# Drop hits that match a pattern. Takes grep options before the pattern.
+without() {
+    grep -vE "$@" || [ $? -eq 1 ] || return 2
+}
 
 scan_content() {
     local label="$1"
     local input_mode="$2"  # "files" or "diff"
-
-    local rg_base=(rg --no-filename -n --color never)
-    if [ "$input_mode" = "diff" ]; then
-        rg_base=(rg --no-filename -n --color never)
-    fi
-
-    local rg_target=()
-    if [ "$input_mode" = "files" ]; then
-        # Get tracked files, excluding skip dirs and binary files
-        mapfile -t rg_target < <(git ls-files --cached | grep -vE "^($SKIP_DIRS)/" | grep -vE '\.(apk|xapk|png|jpg|gif|ico|woff|ttf|lock)$')
-        if [ ${#rg_target[@]} -eq 0 ]; then
-            return
-        fi
-    fi
 
     # --- Pattern 1: LinkedIn profile URNs (fsd_profile, fs_miniProfile, member) ---
     # Matches actual encoded profile IDs like ACoAABxxxxxx...
@@ -44,13 +59,13 @@ scan_content() {
     local urn_pattern='urn:li:(fsd_profile|fs_miniProfile|member):[A-Za-z0-9_-]{10,}'
     local hits
     if [ "$input_mode" = "files" ]; then
-        hits=$(rg -n --color never "$urn_pattern" "${rg_target[@]}" 2>/dev/null | grep -vE '(\.rs:|Cargo\.).*urn:li:(fsd_profile|fs_miniProfile):\{' | grep -vE 'replace\(|format!\(|urn:li:fsd_profile:\.\.\.' || true)
+        hits=$(in_files "$urn_pattern" | without '(\.rs:|Cargo\.).*urn:li:(fsd_profile|fs_miniProfile):\{' | without 'replace\(|format!\(|urn:li:fsd_profile:\.\.\.')
     else
-        hits=$(echo "$DIFF_CONTENT" | grep -E '^\+' | rg --color never "$urn_pattern" 2>/dev/null | grep -vE 'replace\(|format!\(' || true)
+        hits=$(in_diff "$urn_pattern" | without 'replace\(|format!\(')
     fi
     if [ -n "$hits" ]; then
         echo -e "${RED}HIGH${NC}  LinkedIn Profile URN"
-        echo "$hits" | head -20 | while IFS= read -r line; do
+        echo "$hits" | while IFS= read -r line; do
             echo "  $line"
         done
         FINDINGS=$((FINDINGS + 1))
@@ -59,13 +74,13 @@ scan_content() {
     # --- Pattern 2: LinkedIn member numeric IDs ---
     # Bare numeric member IDs (6-10 digits) near LinkedIn context
     if [ "$input_mode" = "files" ]; then
-        hits=$(rg -n --color never 'member[_:]?\s*:?\s*[0-9]{6,10}' "${rg_target[@]}" 2>/dev/null | grep -vE '(\.rs:|\.toml:).*member' | grep -ivE 'example|placeholder|test' || true)
+        hits=$(in_files 'member[_:]?[[:space:]]*:?[[:space:]]*[0-9]{6,10}' | without '(\.rs:|\.toml:).*member' | without -i 'example|placeholder|test')
     else
-        hits=$(echo "$DIFF_CONTENT" | grep -E '^\+' | rg --color never 'member[_:]?\s*:?\s*[0-9]{6,10}' 2>/dev/null | grep -ivE 'example|placeholder' || true)
+        hits=$(in_diff 'member[_:]?[[:space:]]*:?[[:space:]]*[0-9]{6,10}' | without -i 'example|placeholder')
     fi
     if [ -n "$hits" ]; then
         echo -e "${RED}HIGH${NC}  LinkedIn Member Numeric ID"
-        echo "$hits" | head -10 | while IFS= read -r line; do
+        echo "$hits" | while IFS= read -r line; do
             echo "  $line"
         done
         FINDINGS=$((FINDINGS + 1))
@@ -74,13 +89,13 @@ scan_content() {
     # --- Pattern 3: li_at session cookie values ---
     # AQE... pattern with 200+ chars
     if [ "$input_mode" = "files" ]; then
-        hits=$(rg -n --color never 'AQE[A-Za-z0-9_-]{50,}' "${rg_target[@]}" 2>/dev/null | grep -vE '\.rs:.*"AQE' || true)
+        hits=$(in_files 'AQE[A-Za-z0-9_-]{50,}' | without '\.rs:.*"AQE')
     else
-        hits=$(echo "$DIFF_CONTENT" | grep -E '^\+' | rg --color never 'AQE[A-Za-z0-9_-]{50,}' 2>/dev/null || true)
+        hits=$(in_diff 'AQE[A-Za-z0-9_-]{50,}')
     fi
     if [ -n "$hits" ]; then
         echo -e "${RED}CRITICAL${NC}  li_at Session Cookie Value"
-        echo "$hits" | head -5 | while IFS= read -r line; do
+        echo "$hits" | while IFS= read -r line; do
             echo "  ${line:0:80}..."
         done
         FINDINGS=$((FINDINGS + 1))
@@ -89,13 +104,13 @@ scan_content() {
     # --- Pattern 4: JSESSIONID values ---
     # ajax: followed by 16-20 digit number
     if [ "$input_mode" = "files" ]; then
-        hits=$(rg -n --color never 'ajax:[0-9]{16,20}' "${rg_target[@]}" 2>/dev/null | grep -vE '\.rs:.*ajax:\{|generate_jsessionid|format!|ajax:\{19' || true)
+        hits=$(in_files 'ajax:[0-9]{16,20}' | without '\.rs:.*ajax:\{|generate_jsessionid|format!|ajax:\{19')
     else
-        hits=$(echo "$DIFF_CONTENT" | grep -E '^\+' | rg --color never 'ajax:[0-9]{16,20}' 2>/dev/null | grep -vE 'generate_jsessionid|format!' || true)
+        hits=$(in_diff 'ajax:[0-9]{16,20}' | without 'generate_jsessionid|format!')
     fi
     if [ -n "$hits" ]; then
         echo -e "${RED}HIGH${NC}  JSESSIONID Value"
-        echo "$hits" | head -5 | while IFS= read -r line; do
+        echo "$hits" | while IFS= read -r line; do
             echo "  $line"
         done
         FINDINGS=$((FINDINGS + 1))
@@ -103,13 +118,13 @@ scan_content() {
 
     # --- Pattern 5: LinkedIn conversation/message URNs with encoded IDs ---
     if [ "$input_mode" = "files" ]; then
-        hits=$(rg -n --color never 'urn:li:msg_(conversation|message|messagingParticipant):[^\s"]{20,}' "${rg_target[@]}" 2>/dev/null | grep -vE '\.rs:' || true)
+        hits=$(in_files 'urn:li:msg_(conversation|message|messagingParticipant):[^[:space:]"]{20,}' | without '\.rs:')
     else
-        hits=$(echo "$DIFF_CONTENT" | grep -E '^\+' | rg --color never 'urn:li:msg_(conversation|message):[^\s"]{20,}' 2>/dev/null || true)
+        hits=$(in_diff 'urn:li:msg_(conversation|message):[^[:space:]"]{20,}')
     fi
     if [ -n "$hits" ]; then
         echo -e "${YELLOW}MEDIUM${NC}  LinkedIn Message/Conversation URN"
-        echo "$hits" | head -10 | while IFS= read -r line; do
+        echo "$hits" | while IFS= read -r line; do
             echo "  $line"
         done
         FINDINGS=$((FINDINGS + 1))
@@ -118,13 +133,13 @@ scan_content() {
     # --- Pattern 6: Real person names near LinkedIn context ---
     # Look for firstName/lastName JSON patterns with actual values (not code)
     if [ "$input_mode" = "files" ]; then
-        hits=$(rg -n --color never '"(firstName|lastName)"\s*:\s*"[A-Z][a-z]+' "${rg_target[@]}" 2>/dev/null | grep -vE '\.rs:|test|example|placeholder|mock|dummy' || true)
+        hits=$(in_files '"(firstName|lastName)"[[:space:]]*:[[:space:]]*"[A-Z][a-z]+' | without '\.rs:|test|example|placeholder|mock|dummy')
     else
-        hits=$(echo "$DIFF_CONTENT" | grep -E '^\+' | rg --color never '"(firstName|lastName)"\s*:\s*"[A-Z][a-z]+' 2>/dev/null | grep -vE 'test|example' || true)
+        hits=$(in_diff '"(firstName|lastName)"[[:space:]]*:[[:space:]]*"[A-Z][a-z]+' | without 'test|example')
     fi
     if [ -n "$hits" ]; then
         echo -e "${RED}HIGH${NC}  Real Person Name (firstName/lastName in JSON)"
-        echo "$hits" | head -10 | while IFS= read -r line; do
+        echo "$hits" | while IFS= read -r line; do
             echo "  $line"
         done
         FINDINGS=$((FINDINGS + 1))
@@ -132,13 +147,13 @@ scan_content() {
 
     # --- Pattern 7: publicIdentifier / vanity URL slugs with real values ---
     if [ "$input_mode" = "files" ]; then
-        hits=$(rg -n --color never '"publicIdentifier"\s*:\s*"[a-z][-a-z0-9]{2,}' "${rg_target[@]}" 2>/dev/null | grep -vE '\.rs:|test|example|placeholder' || true)
+        hits=$(in_files '"publicIdentifier"[[:space:]]*:[[:space:]]*"[a-z][-a-z0-9]{2,}' | without '\.rs:|test|example|placeholder')
     else
-        hits=$(echo "$DIFF_CONTENT" | grep -E '^\+' | rg --color never '"publicIdentifier"\s*:\s*"[a-z][-a-z0-9]{2,}' 2>/dev/null || true)
+        hits=$(in_diff '"publicIdentifier"[[:space:]]*:[[:space:]]*"[a-z][-a-z0-9]{2,}')
     fi
     if [ -n "$hits" ]; then
         echo -e "${RED}HIGH${NC}  LinkedIn Public Identifier (vanity URL)"
-        echo "$hits" | head -10 | while IFS= read -r line; do
+        echo "$hits" | while IFS= read -r line; do
             echo "  $line"
         done
         FINDINGS=$((FINDINGS + 1))
@@ -146,13 +161,13 @@ scan_content() {
 
     # --- Pattern 8: Occupation/headline with real company names ---
     if [ "$input_mode" = "files" ]; then
-        hits=$(rg -n --color never '"occupation"\s*:\s*"[A-Z][^"]{10,}' "${rg_target[@]}" 2>/dev/null | grep -vE '\.rs:|test|example|placeholder' || true)
+        hits=$(in_files '"occupation"[[:space:]]*:[[:space:]]*"[A-Z][^"]{10,}' | without '\.rs:|test|example|placeholder')
     else
-        hits=$(echo "$DIFF_CONTENT" | grep -E '^\+' | rg --color never '"occupation"\s*:\s*"[A-Z][^"]{10,}' 2>/dev/null || true)
+        hits=$(in_diff '"occupation"[[:space:]]*:[[:space:]]*"[A-Z][^"]{10,}')
     fi
     if [ -n "$hits" ]; then
         echo -e "${YELLOW}MEDIUM${NC}  Real Occupation/Headline"
-        echo "$hits" | head -10 | while IFS= read -r line; do
+        echo "$hits" | while IFS= read -r line; do
             echo "  $line"
         done
         FINDINGS=$((FINDINGS + 1))
@@ -164,11 +179,12 @@ echo "=== LinkedIn PII Scan ==="
 echo ""
 
 if [ "${1:-}" = "--diff" ]; then
-    DIFF_CONTENT=$(git diff --cached 2>/dev/null; git diff 2>/dev/null)
+    DIFF_CONTENT=$(git diff --cached && git diff) || exit 2
     if [ -z "$DIFF_CONTENT" ]; then
         echo -e "${GREEN}PASS${NC} -- no staged or unstaged changes to scan."
         exit 0
     fi
+    ADDED_LINES=$(echo "$DIFF_CONTENT" | grep -E '^\+' || [ $? -eq 1 ])
     scan_content "diff" "diff"
 else
     scan_content "tracked files" "files"
