@@ -431,6 +431,10 @@ pub enum ConnectionsAction {
         json: bool,
     },
     /// Send a connection request (invitation) to another member
+    ///
+    /// WARNING: This sends a REAL connection request that the person will
+    /// see. Without --yes nothing is sent; the command says who it would
+    /// invite.
     Invite {
         /// LinkedIn public identifier (vanity URL slug) or fsd_profile URN
         public_id_or_urn: String,
@@ -438,6 +442,10 @@ pub enum ConnectionsAction {
         /// Optional custom message to include with the invitation
         #[arg(long)]
         message: Option<String>,
+
+        /// Confirm the action. Without this flag the command refuses.
+        #[arg(long)]
+        yes: bool,
 
         /// Output raw JSON instead of human-readable format
         #[arg(long)]
@@ -449,6 +457,9 @@ pub enum ConnectionsAction {
     /// each. Lines starting with `#` and blank lines are ignored. The
     /// command keeps going on per-line failures and reports a tab-separated
     /// status line per input. Sleeps between calls to respect rate limits.
+    ///
+    /// WARNING: This sends REAL connection requests to everyone on the list.
+    /// Without --yes nothing is sent; the command says how many it would send.
     InviteBatch {
         /// Path to a file with one slug or URN per line. Use `-` for stdin.
         #[arg(long, default_value = "-")]
@@ -465,6 +476,10 @@ pub enum ConnectionsAction {
         /// Stop on the first failure instead of continuing through the list
         #[arg(long)]
         stop_on_error: bool,
+
+        /// Confirm the action. Without this flag the command refuses.
+        #[arg(long)]
+        yes: bool,
     },
     /// List pending (received) connection invitations
     Invitations {
@@ -497,6 +512,9 @@ pub enum ConnectionsAction {
         json: bool,
     },
     /// Accept a pending connection invitation
+    ///
+    /// WARNING: This connects you with the sender. Without --yes nothing is
+    /// accepted.
     Accept {
         /// Invitation ID (numeric portion of the invitation URN, e.g. 7312345678901234567)
         invitation_id: String,
@@ -505,6 +523,10 @@ pub enum ConnectionsAction {
         /// Obtain from `connections invitations --json`.
         #[arg(long)]
         secret: String,
+
+        /// Confirm the action. Without this flag the command refuses.
+        #[arg(long)]
+        yes: bool,
 
         /// Output raw JSON instead of human-readable format
         #[arg(long)]
@@ -515,9 +537,15 @@ pub enum ConnectionsAction {
     /// Cancels an outgoing invitation that hasn't been accepted yet. Pairs
     /// with `connections invite` to undo invites you sent. Get the
     /// invitation ID from `connections sent`.
+    ///
+    /// WARNING: This can't be undone. Without --yes nothing is withdrawn.
     Withdraw {
         /// Invitation ID (numeric portion of the invitation URN, e.g. 7312345678901234567)
         invitation_id: String,
+
+        /// Confirm the action. Without this flag the command refuses.
+        #[arg(long)]
+        yes: bool,
 
         /// Output raw JSON instead of human-readable format
         #[arg(long)]
@@ -579,6 +607,10 @@ pub enum SearchAction {
         json: bool,
     },
     /// React to a post from the last search results
+    ///
+    /// WARNING: This places a REAL reaction visible to the post's author and
+    /// their network. Without --yes nothing is sent; the command says whose
+    /// post it would react to.
     React {
         /// Number shown in the most recent `search posts` results
         index: usize,
@@ -586,6 +618,10 @@ pub enum SearchAction {
         /// Reaction type: LIKE, PRAISE, EMPATHY, INTEREST, APPRECIATION, ENTERTAINMENT, CELEBRATION
         #[arg(long = "type", default_value = "LIKE")]
         reaction_type: String,
+
+        /// Confirm the action. Without this flag the command refuses.
+        #[arg(long)]
+        yes: bool,
 
         /// Output raw JSON instead of human-readable format
         #[arg(long)]
@@ -604,6 +640,10 @@ pub enum SearchAction {
     /// search results, by index. Uses the cached entity URN directly,
     /// bypassing the slug-resolver path that depends on the GraphQL profile
     /// endpoint.
+    ///
+    /// WARNING: This sends a REAL connection request that the person will
+    /// see. Without --yes nothing is sent; the command says who it would
+    /// invite.
     Invite {
         /// Number shown in the most recent `search people` results
         index: usize,
@@ -611,6 +651,10 @@ pub enum SearchAction {
         /// Optional custom message to include with the invitation
         #[arg(long)]
         message: Option<String>,
+
+        /// Confirm the action. Without this flag the command refuses.
+        #[arg(long)]
+        yes: bool,
 
         /// Output raw JSON instead of human-readable format
         #[arg(long)]
@@ -789,4 +833,37 @@ pub enum MessagesAction {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    /// The `--yes` flag of a command line, or why clap refuses the line.
+    fn yes_flag(line: &str) -> Result<bool, String> {
+        let matches = Cli::command()
+            .try_get_matches_from(line.split(' '))
+            .map_err(|e| e.to_string())?;
+        let mut leaf = &matches;
+        while let Some((_, sub)) = leaf.subcommand() {
+            leaf = sub;
+        }
+        Ok(leaf.get_flag("yes"))
+    }
+
+    #[test]
+    fn commands_that_reach_people_through_an_invitation_or_a_search_result_take_yes() {
+        for line in [
+            "li search invite 4",
+            "li search react 2",
+            "li connections invite jane-doe",
+            "li connections invite-batch --from-file invites.txt",
+            "li connections accept 7000000000000000001 --secret abc123",
+            "li connections withdraw 7000000000000000001",
+        ] {
+            assert_eq!(yes_flag(&format!("{line} --yes")), Ok(true), "{line}");
+            assert_eq!(yes_flag(line), Ok(false), "{line}");
+        }
+    }
 }

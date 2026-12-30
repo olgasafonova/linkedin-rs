@@ -31,7 +31,7 @@ use company::{cmd_company_followers, cmd_company_view};
 use connections::{
     cmd_connections_accept, cmd_connections_invitations, cmd_connections_invite,
     cmd_connections_invite_batch, cmd_connections_list, cmd_connections_sent,
-    cmd_connections_withdraw, ConnectionsListOptions,
+    cmd_connections_withdraw, ConnectionsListOptions, InviteBatchOptions,
 };
 use events::{cmd_event_attendees, cmd_event_view};
 use feed::{
@@ -267,17 +267,27 @@ async fn dispatch_connections(action: ConnectionsAction) {
         ConnectionsAction::Invite {
             public_id_or_urn,
             message,
+            yes,
             json,
-        } => exit_on_err(cmd_connections_invite(&public_id_or_urn, message.as_deref(), json).await),
+        } => exit_on_err(
+            cmd_connections_invite(&public_id_or_urn, message.as_deref(), yes, json).await,
+        ),
         ConnectionsAction::InviteBatch {
             from_file,
             message,
             pacing_ms,
             stop_on_error,
-        } => exit_on_err(
-            cmd_connections_invite_batch(&from_file, message.as_deref(), pacing_ms, stop_on_error)
-                .await,
-        ),
+            yes,
+        } => {
+            let opts = InviteBatchOptions {
+                from_file: &from_file,
+                message: message.as_deref(),
+                pacing_ms,
+                stop_on_error,
+                confirmed: yes,
+            };
+            exit_on_err(cmd_connections_invite_batch(opts).await);
+        }
         ConnectionsAction::Invitations { count, start, json } => {
             exit_on_err(cmd_connections_invitations(start, count, json).await)
         }
@@ -287,12 +297,14 @@ async fn dispatch_connections(action: ConnectionsAction) {
         ConnectionsAction::Accept {
             invitation_id,
             secret,
+            yes,
             json,
-        } => exit_on_err(cmd_connections_accept(&invitation_id, &secret, json).await),
+        } => exit_on_err(cmd_connections_accept(&invitation_id, &secret, yes, json).await),
         ConnectionsAction::Withdraw {
             invitation_id,
+            yes,
             json,
-        } => exit_on_err(cmd_connections_withdraw(&invitation_id, json).await),
+        } => exit_on_err(cmd_connections_withdraw(&invitation_id, yes, json).await),
     }
 }
 
@@ -319,14 +331,16 @@ async fn dispatch_search(action: SearchAction) {
         SearchAction::React {
             index,
             reaction_type,
+            yes,
             json,
-        } => exit_on_err(cmd_search_react(index, &reaction_type, json).await),
+        } => exit_on_err(cmd_search_react(index, &reaction_type, yes, json).await),
         SearchAction::View { index, json } => exit_on_err(cmd_search_view(index, json).await),
         SearchAction::Invite {
             index,
             message,
+            yes,
             json,
-        } => exit_on_err(cmd_search_invite(index, message.as_deref(), json).await),
+        } => exit_on_err(cmd_search_invite(index, message.as_deref(), yes, json).await),
     }
 }
 
