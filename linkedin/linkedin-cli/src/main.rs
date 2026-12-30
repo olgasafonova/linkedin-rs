@@ -29,8 +29,8 @@ use auth::{cmd_auth_login, cmd_auth_logout, cmd_auth_status};
 use company::{cmd_company_followers, cmd_company_view};
 use connections::{
     cmd_connections_accept, cmd_connections_invitations, cmd_connections_invite,
-    cmd_connections_invite_batch, cmd_connections_list, cmd_connections_withdraw,
-    ConnectionsListOptions,
+    cmd_connections_invite_batch, cmd_connections_list, cmd_connections_sent,
+    cmd_connections_withdraw, ConnectionsListOptions,
 };
 use events::{cmd_event_attendees, cmd_event_view};
 use feed::{
@@ -280,6 +280,9 @@ async fn dispatch_connections(action: ConnectionsAction) {
         ConnectionsAction::Invitations { count, start, json } => {
             exit_on_err(cmd_connections_invitations(start, count, json).await)
         }
+        ConnectionsAction::Sent { count, start, json } => {
+            exit_on_err(cmd_connections_sent(start, count, json).await)
+        }
         ConnectionsAction::Accept {
             invitation_id,
             secret,
@@ -287,9 +290,8 @@ async fn dispatch_connections(action: ConnectionsAction) {
         } => exit_on_err(cmd_connections_accept(&invitation_id, &secret, json).await),
         ConnectionsAction::Withdraw {
             invitation_id,
-            secret,
             json,
-        } => exit_on_err(cmd_connections_withdraw(&invitation_id, &secret, json).await),
+        } => exit_on_err(cmd_connections_withdraw(&invitation_id, json).await),
     }
 }
 

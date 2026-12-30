@@ -5,7 +5,7 @@ use serde_json::Value;
 use crate::error::Error;
 use crate::urn::{InvitationUrn, ProfileUrn};
 
-use super::internal::{graphql_params, unwrap_graphql};
+use super::internal::{graphql_params, restli_encode_string, unwrap_graphql};
 use super::LinkedInClient;
 
 impl LinkedInClient {
@@ -62,36 +62,39 @@ impl LinkedInClient {
         invitation_urn: &InvitationUrn,
         shared_secret: &str,
     ) -> Result<Value, Error> {
-        self.invitation_action(invitation_urn, shared_secret, "accept")
-            .await
-    }
-
-    /// Withdraw a sent (pending) connection invitation.
-    pub async fn withdraw_invitation(
-        &self,
-        invitation_urn: &InvitationUrn,
-        shared_secret: &str,
-    ) -> Result<Value, Error> {
-        self.invitation_action(invitation_urn, shared_secret, "withdraw")
-            .await
-    }
-
-    /// Shared body for accept/withdraw: identical endpoint shape, only the
-    /// action segment differs.
-    async fn invitation_action(
-        &self,
-        invitation_urn: &InvitationUrn,
-        shared_secret: &str,
-        action: &str,
-    ) -> Result<Value, Error> {
         let path = format!(
-            "voyagerRelationshipsDashInvitations/{}?action={}",
-            invitation_urn, action
+            "voyagerRelationshipsDashInvitations/{}?action=accept",
+            invitation_urn
         );
         let body = serde_json::json!({
             "invitationUrn": invitation_urn.as_str(),
             "sharedSecret": shared_secret
         });
-        self.post(&path, &body).await
+        self.post_action(&path, &body).await
+    }
+
+    /// Fetch pending connection invitations the member has sent, newest
+    /// first. LinkedIn reports no total here; see `re/invitations.md`.
+    pub async fn get_sent_invitations(&self, start: u32, count: u32) -> Result<Value, Error> {
+        let path = format!(
+            "voyagerRelationshipsDashSentInvitationViews\
+             ?q=invitationType&invitationType=CONNECTION&start={}&count={}",
+            start, count
+        );
+        self.get(&path).await
+    }
+
+    /// Withdraw a sent (pending) connection invitation. Takes no shared
+    /// secret: LinkedIn shows the sender only the placeholder "dummy".
+    pub async fn withdraw_invitation(
+        &self,
+        invitation_urn: &InvitationUrn,
+    ) -> Result<Value, Error> {
+        let path = format!(
+            "voyagerRelationshipsDashInvitations/{}?action=withdraw",
+            restli_encode_string(invitation_urn.as_str())
+        );
+        let body = serde_json::json!({ "invitationType": "CONNECTION" });
+        self.post_action(&path, &body).await
     }
 }

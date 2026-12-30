@@ -257,15 +257,32 @@ impl LinkedInClient {
     /// 429 / 5xx, respecting `Retry-After` when present.
     pub async fn get(&self, path: &str) -> Result<Value, Error> {
         let url = format!("{}{}{}", BASE_URL, API_PREFIX, path);
-        self.send_with_retry(|| self.csrf_get(&url)).await
+        let body = self.send_with_retry(|| self.csrf_get(&url)).await?;
+        Ok(serde_json::from_str(&body)?)
     }
 
     /// Send a POST request to a Voyager API endpoint with a JSON body and
     /// automatic retry on 429 / 5xx.
     pub async fn post(&self, path: &str, body: &Value) -> Result<Value, Error> {
         let url = format!("{}{}{}", BASE_URL, API_PREFIX, path);
-        self.send_with_retry(|| self.csrf_post(&url).json(body))
-            .await
+        let body = self
+            .send_with_retry(|| self.csrf_post(&url).json(body))
+            .await?;
+        Ok(serde_json::from_str(&body)?)
+    }
+
+    /// Like [`post`](Self::post), for actions where LinkedIn may answer
+    /// success with an empty body. That comes back as `Value::Null`.
+    ///
+    /// Only for calls whose answer nobody reads: for a list or a sent
+    /// message an empty body must stay an error, or it would pass for "no
+    /// results" or "sent".
+    async fn post_action(&self, path: &str, body: &Value) -> Result<Value, Error> {
+        let url = format!("{}{}{}", BASE_URL, API_PREFIX, path);
+        let body = self
+            .send_with_retry(|| self.csrf_post(&url).json(body))
+            .await?;
+        parse_action_body(&body)
     }
 
     /// Build a GET RequestBuilder with the standard `Csrf-Token` header.
@@ -280,8 +297,9 @@ impl LinkedInClient {
 
     /// Run a request through the throttle + retry loop. The closure is
     /// re-invoked on each retry attempt to build a fresh `RequestBuilder`
-    /// (the prior one is consumed by `.send()`).
-    async fn send_with_retry<F>(&self, build: F) -> Result<Value, Error>
+    /// (the prior one is consumed by `.send()`). Returns the body of the
+    /// successful answer unparsed.
+    async fn send_with_retry<F>(&self, build: F) -> Result<String, Error>
     where
         F: Fn() -> reqwest::RequestBuilder,
     {
@@ -290,7 +308,7 @@ impl LinkedInClient {
             self.throttle().await;
             let resp = build().send().await?;
             match check_response_retryable(resp, attempt).await {
-                RetryResult::Ok(val) => return Ok(val),
+                RetryResult::Ok(body) => return Ok(body),
                 RetryResult::Err(e) => return Err(e),
                 RetryResult::Retry(delay) => {
                     attempt += 1;
@@ -693,7 +711,7 @@ fn build_x_li_track(device_id: &str) -> String {
 
 /// Result of checking an HTTP response with retry support.
 enum RetryResult {
-    Ok(Value),
+    Ok(String),
     Err(Error),
     Retry(Duration),
 }
@@ -702,8 +720,8 @@ enum RetryResult {
 async fn check_response_retryable(resp: reqwest::Response, attempt: u32) -> RetryResult {
     let status = resp.status();
     if status.is_success() {
-        return match resp.json::<Value>().await {
-            Ok(json) => RetryResult::Ok(json),
+        return match resp.text().await {
+            Ok(body) => RetryResult::Ok(body),
             Err(e) => RetryResult::Err(Error::Http(e)),
         };
     }
@@ -743,6 +761,14 @@ async fn check_response_retryable(resp: reqwest::Response, attempt: u32) -> Retr
         MAX_RETRIES
     );
     RetryResult::Retry(delay)
+}
+
+/// Parse the body of a successful action: JSON, or `Null` when it is empty.
+fn parse_action_body(body: &str) -> Result<Value, Error> {
+    if body.trim().is_empty() {
+        return Ok(Value::Null);
+    }
+    Ok(serde_json::from_str(body)?)
 }
 
 /// Parse the `Retry-After` header from an HTTP response.
@@ -798,6 +824,21 @@ mod tests {
         ] {
             assert!(!has_graphql_data(&empty), "{empty}");
         }
+    }
+
+    #[test]
+    fn empty_action_answer_is_success() {
+        for empty in ["", "\n", "  "] {
+            assert_eq!(parse_action_body(empty).unwrap(), Value::Null);
+        }
+        assert_eq!(
+            parse_action_body(r#"{"value": 1}"#).unwrap(),
+            serde_json::json!({"value": 1})
+        );
+        assert!(matches!(
+            parse_action_body("<html>").unwrap_err(),
+            Error::Json(_)
+        ));
     }
 
     #[test]

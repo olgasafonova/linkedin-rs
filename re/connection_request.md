@@ -193,6 +193,6 @@ replacement LinkedIn picked — the modern web client targets the
    for email-verified invitations. The Dash endpoint may use a different
    union member name (e.g. `emailContact` or similar). Out of scope for the
    current fix.
-3. **Withdraw / cancel.** Likely also moved to the `MemberRelationships`
-   resource (different action on the same path). Worth a separate capture
-   when the withdraw flow is needed.
+3. **Withdraw / cancel.** Done 30-12-2026: it stayed on
+   `voyagerRelationshipsDashInvitations`. See "Withdrawing" in
+   `invitations.md`.
