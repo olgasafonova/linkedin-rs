@@ -846,13 +846,12 @@ fn parse_retry_after_str(header: &str) -> Option<Duration> {
     parse_retry_after_http_date(header)
 }
 
+/// `None` for zero, and for a number that no `Duration` can hold: LinkedIn
+/// chooses this value, so it must not be able to stop the program.
 fn parse_retry_after_seconds(header: &str) -> Option<Duration> {
     let secs = header.parse::<f64>().ok()?;
-    if secs > 0.0 {
-        Some(Duration::from_secs_f64(secs))
-    } else {
-        None
-    }
+    let wait = Duration::try_from_secs_f64(secs).ok()?;
+    (!wait.is_zero()).then_some(wait)
 }
 
 fn parse_retry_after_http_date(header: &str) -> Option<Duration> {
@@ -876,6 +875,26 @@ mod tests {
             retry_notice("HTTP 429", Duration::from_millis(1500), 0),
             "HTTP 429 -- retrying in 1.5s (attempt 1/3)"
         );
+    }
+
+    #[test]
+    fn retry_after_takes_seconds_and_ignores_what_is_not_a_usable_wait() {
+        assert_eq!(
+            parse_retry_after_str("1.5"),
+            Some(Duration::from_millis(1500))
+        );
+        for unusable in [
+            "0",
+            "-3",
+            "NaN",
+            "inf",
+            "1e30",
+            "99999999999999999999",
+            "",
+            "x",
+        ] {
+            assert_eq!(parse_retry_after_str(unusable), None, "{unusable}");
+        }
     }
 
     #[test]
