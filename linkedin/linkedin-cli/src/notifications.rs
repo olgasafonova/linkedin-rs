@@ -61,7 +61,9 @@ pub async fn cmd_notifications_mentions(index: usize, raw_json: bool) -> CliResu
     let post = client
         .get_post(&activity_urn)
         .await
-        .map_err(|e| CliError::Other(format!("failed to fetch post {}: {e}", activity_urn)))?;
+        .map_err(CliError::during(format!(
+            "failed to fetch post {activity_urn}"
+        )))?;
     let mentions = collect_post_mentions(&post);
 
     if raw_json {

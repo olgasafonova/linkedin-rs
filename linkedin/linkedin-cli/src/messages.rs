@@ -86,12 +86,10 @@ pub async fn cmd_inbox(raw_json: bool, show_all: bool) -> CliResult<()> {
         client.get_invitations(0, 10),
         client.get_notifications(0, 10),
     );
-    let conversations =
-        conversations_res.map_err(|e| CliError::Other(format!("failed to fetch messages: {e}")))?;
-    let invitations = invitations_res
-        .map_err(|e| CliError::Other(format!("failed to fetch invitations: {e}")))?;
-    let notifications = notifications_res
-        .map_err(|e| CliError::Other(format!("failed to fetch notifications: {e}")))?;
+    let conversations = conversations_res.map_err(CliError::during("failed to fetch messages"))?;
+    let invitations = invitations_res.map_err(CliError::during("failed to fetch invitations"))?;
+    let notifications =
+        notifications_res.map_err(CliError::during("failed to fetch notifications"))?;
 
     if raw_json {
         let combined = serde_json::json!({
@@ -1027,7 +1025,7 @@ async fn scan_connections_for_name(
         let value = client
             .get_connections(offset, page_size)
             .await
-            .map_err(|e| CliError::Other(format!("failed to fetch connections: {e}")))?;
+            .map_err(CliError::during("failed to fetch connections"))?;
         let elements = elements_slice(&value);
 
         for conn in elements {
@@ -1147,7 +1145,7 @@ async fn preview_thread_then_abort(conversation_id: &str, message: &str) -> CliR
     let events = client
         .get_conversation_events(&conv_urn, None, 3)
         .await
-        .map_err(|e| CliError::Other(format!("failed to load conversation: {e}")))?;
+        .map_err(CliError::during("failed to load conversation"))?;
     let elements = elements_slice(&events);
     let show = elements
         .get(elements.len().saturating_sub(3)..)

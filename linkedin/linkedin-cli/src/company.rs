@@ -37,7 +37,7 @@ pub async fn cmd_company_followers(
     let company = client
         .get_company(slug)
         .await
-        .map_err(|e| CliError::Other(format!("failed to fetch company: {e}")))?;
+        .map_err(CliError::during("failed to fetch company"))?;
 
     let company_name = company.get("name").and_then(|v| v.as_str()).unwrap_or(slug);
     let company_id = extract_company_id(&company)?;
