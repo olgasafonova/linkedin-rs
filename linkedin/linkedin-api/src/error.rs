@@ -625,12 +625,10 @@ mod tests {
                 .to_string(),
             correlation_id: None,
         };
-        match &err {
-            Error::Api { body, .. } => {
-                assert!(body.contains("Internal error fetching data from downstream"));
-                assert!(body.contains("urn:li:fs_post:abc"));
-            }
-            _ => panic!("expected Api"),
-        }
+        let Error::Api { body, .. } = &err else {
+            panic!("expected Error::Api, got {err:?}");
+        };
+        assert!(body.contains("Internal error fetching data from downstream"));
+        assert!(body.contains("urn:li:fs_post:abc"));
     }
 }

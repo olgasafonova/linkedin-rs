@@ -2,6 +2,27 @@
 members = ["linkedin-api", "linkedin-cli"]
 resolver = "2"
 
+# One lint policy for both crates; each opts in with `[lints] workspace = true`.
+# "warn" stops a build in CI and in the push hook, which turn warnings into errors.
+# The limits for length, nesting and arguments are in clippy.toml.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# A `match` on a fixed list names every case, so that the compiler refuses a new
+# one that nobody handles. Never split a flat `match` to lower a complexity score.
+wildcard_enum_match_arm = "warn"
+excessive_nesting = "warn"
+too_many_lines = "warn"
+unwrap_used = "warn"
+redundant_clone = "warn"
+dbg_macro = "warn"
+todo = "warn"
+# Exempt code with `#[expect(lint, reason = "...")]`: the compiler says when the
+# exemption is no longer needed.
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+
 # Tuned for binary size on release builds. `lto = "thin"` adds ~30s to a clean
 # release build but drops the `li` binary by roughly half. `codegen-units = 1`
 # compounds the size win and tightens up some inlining; `strip = "symbols"`

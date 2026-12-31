@@ -96,7 +96,7 @@ fn own_profile_is_good_enough_when_only_contributors_and_the_ring_failed() {
     let ring = serde_json::json!(["profileRingStatusCollection"]);
     for paths in [
         vec![contributor_path(0)],
-        vec![ring.clone(), contributor_path(0), contributor_path(0)],
+        vec![ring, contributor_path(0), contributor_path(0)],
     ] {
         let answer = profile_with_errors_at(&paths);
         assert!(only_unread_parts_failed(&answer), "{answer}");
@@ -130,10 +130,10 @@ fn profile_is_worth_a_retry_when_something_else_failed() {
 }
 
 fn api_status_and_body(err: Error) -> (u16, String) {
-    match err {
-        Error::Api { status, body, .. } => (status, body),
-        other => panic!("expected Error::Api, got {other:?}"),
-    }
+    let Error::Api { status, body, .. } = err else {
+        panic!("expected Error::Api, got {err:?}");
+    };
+    (status, body)
 }
 
 #[test]
@@ -144,7 +144,7 @@ fn first_profile_accepts_a_profile_beside_errors_from_a_sub_part() {
         "connections": { "elements": [], "paging": { "count": 1, "start": 0, "total": 42 } },
         "profileProjects": { "elements": [{ "contributorsResolutionResults": null }] }
     });
-    let raw = answer_with_errors(serde_json::json!([profile.clone()]));
+    let raw = answer_with_errors(serde_json::json!([profile]));
     let got = first_profile(raw).expect("profile is in data");
     assert_eq!(got, profile);
 }

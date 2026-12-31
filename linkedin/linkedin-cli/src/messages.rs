@@ -1,11 +1,12 @@
 use serde_json::Value;
 
 use linkedin_api::client::{ConversationCategory, LinkedInClient};
+use linkedin_api::error::Error as ApiError;
 use linkedin_api::models::{ConnectionsResponse, Paging};
 use linkedin_api::urn::{ConversationUrn, ProfileUrn};
 
 use crate::connections::accept_command;
-use crate::error::{CliError, CliResult};
+use crate::error::{exit_code, CliError, CliResult};
 use crate::graphql_print::{print_graphql_conversation, print_graphql_message};
 use crate::session::load_session_client;
 use crate::spam::{is_spam_conversation, is_spam_invitation};
@@ -300,15 +301,13 @@ fn print_unread_notifications_section(notifications: &Value) {
 ///
 /// Shows your network overlap with a company: connections who work there,
 /// profile viewers from there, recent messages with people there, and
-/// key people at the company.
+/// key people at the company. A check whose request fails is reported as not
+/// done; only an expired session stops the command.
 pub async fn cmd_who(company_slug: &str, raw_json: bool) -> CliResult<()> {
     let (client, _path) = load_session_client()?;
 
     eprintln!("Looking up {}...", company_slug);
-    let company_data = client
-        .get_company(company_slug)
-        .await
-        .map_err(|e| CliError::Other(format!("company lookup failed: {e}")))?;
+    let company_data = client.get_company(company_slug).await?;
     let company = summarize_company(&company_data, company_slug);
     let name_lower = company.name.to_lowercase();
     let slug_lower = company_slug.to_lowercase();
@@ -317,13 +316,14 @@ pub async fn cmd_who(company_slug: &str, raw_json: bool) -> CliResult<()> {
     let connections = scan_connections_at(&client, &name_lower, &slug_lower).await?;
 
     eprintln!("Checking profile viewers...");
-    let viewers = scan_viewers_at(&client, &company.name, &name_lower).await;
+    let viewers = Check::new(scan_viewers_at(&client, &company.name, &name_lower).await)?;
 
     eprintln!("Checking messages...");
-    let messages = scan_messages_with(&client, &name_lower).await;
+    let messages = Check::new(scan_messages_with(&client, &name_lower).await)?;
 
     eprintln!("Searching people at {}...", company.name);
-    let people = search_people_at(&client, &company.name, &name_lower, &slug_lower).await;
+    let people =
+        Check::new(search_people_at(&client, &company.name, &name_lower, &slug_lower).await)?;
 
     let findings = WhoFindings {
         company,
@@ -333,10 +333,46 @@ pub async fn cmd_who(company_slug: &str, raw_json: bool) -> CliResult<()> {
         people,
     };
     if raw_json {
-        return print_who_json(&findings);
+        return print_json(&who_json(&findings));
     }
     print_who_report(&findings);
     Ok(())
+}
+
+/// The result of one check behind `li who`. A check that failed must not look
+/// like a check that found nobody.
+#[derive(Debug)]
+enum Check<T> {
+    Done(Vec<T>),
+    Failed(CliError),
+}
+
+impl<T> Check<T> {
+    /// An expired session is returned as an error, because every later request
+    /// would fail too and the error says how to log in again. After any other
+    /// failure the other checks still have something to show.
+    fn new(result: Result<Vec<T>, ApiError>) -> CliResult<Self> {
+        match result.map_err(CliError::from) {
+            Ok(found) => Ok(Check::Done(found)),
+            Err(e) if e.exit_code() == exit_code::AUTH => Err(e),
+            Err(e) => Ok(Check::Failed(e)),
+        }
+    }
+
+    /// What the check found; nothing when it failed.
+    fn found(&self) -> &[T] {
+        match self {
+            Check::Done(found) => found,
+            Check::Failed(_) => &[],
+        }
+    }
+
+    fn error(&self) -> Option<&CliError> {
+        match self {
+            Check::Done(_) => None,
+            Check::Failed(e) => Some(e),
+        }
+    }
 }
 
 /// Aggregated network-overlap findings for `cmd_who`. Lets the print
@@ -344,9 +380,23 @@ pub async fn cmd_who(company_slug: &str, raw_json: bool) -> CliResult<()> {
 struct WhoFindings {
     company: CompanySummary,
     connections: Vec<ConnectionMatch>,
-    viewers: Vec<ViewerMatch>,
-    messages: Vec<MessageMatch>,
-    people: Vec<PersonMatch>,
+    viewers: Check<ViewerMatch>,
+    messages: Check<MessageMatch>,
+    people: Check<PersonMatch>,
+}
+
+impl WhoFindings {
+    /// The checks that failed, by the name they have in the JSON output.
+    fn failed_checks(&self) -> Vec<(&'static str, &CliError)> {
+        [
+            ("viewers", self.viewers.error()),
+            ("messages", self.messages.error()),
+            ("people", self.people.error()),
+        ]
+        .into_iter()
+        .filter_map(|(check, error)| Some((check, error?)))
+        .collect()
+    }
 }
 
 struct CompanySummary {
@@ -365,6 +415,7 @@ struct ConnectionMatch {
     public_id: String,
 }
 
+#[derive(Debug)]
 struct ViewerMatch {
     name: String,
     headline: String,
@@ -438,10 +489,7 @@ async fn scan_connections_at(
     let page_size = 40u32;
     let mut offset = 0u32;
     loop {
-        let value = client
-            .get_connections(offset, page_size)
-            .await
-            .map_err(|e| CliError::Other(format!("connections fetch failed: {e}")))?;
+        let value = client.get_connections(offset, page_size).await?;
         let resp: ConnectionsResponse = serde_json::from_value(value)
             .map_err(|e| CliError::Other(format!("parse error: {e}")))?;
 
@@ -507,25 +555,16 @@ async fn scan_viewers_at(
     client: &LinkedInClient,
     company_name: &str,
     name_lower: &str,
-) -> Vec<ViewerMatch> {
-    let Ok(viewers_data) = client.get_profile_viewers().await else {
-        return Vec::new();
-    };
-    let viewers_str = serde_json::to_string(&viewers_data).unwrap_or_default();
-    if !viewers_str.to_lowercase().contains(name_lower) {
-        return Vec::new();
-    }
-    let Some(elements) = viewers_data.get("elements").and_then(|e| e.as_array()) else {
-        return Vec::new();
-    };
-    elements
+) -> Result<Vec<ViewerMatch>, ApiError> {
+    let viewers_data = client.get_profile_viewers().await?;
+    Ok(elements_slice(&viewers_data)
         .iter()
         .filter(|el| viewer_card_mentions(el, name_lower))
         .map(|_| ViewerMatch {
             name: "(viewer from company)".to_string(),
             headline: company_name.to_string(),
         })
-        .collect()
+        .collect())
 }
 
 /// True when the WvmpViewersCard nested under `el` contains an insight card
@@ -555,18 +594,16 @@ fn serialized_contains(value: &serde_json::Value, needle: &str) -> bool {
         .contains(needle)
 }
 
-async fn scan_messages_with(client: &LinkedInClient, name_lower: &str) -> Vec<MessageMatch> {
-    let Ok(conversations) = client.get_conversations(20, None).await else {
-        return Vec::new();
-    };
-    let Some(elements) = conversations.get("elements").and_then(|e| e.as_array()) else {
-        return Vec::new();
-    };
-    elements
+async fn scan_messages_with(
+    client: &LinkedInClient,
+    name_lower: &str,
+) -> Result<Vec<MessageMatch>, ApiError> {
+    let conversations = client.get_conversations(20, None).await?;
+    Ok(elements_slice(&conversations)
         .iter()
         .filter(|conv| serialized_contains(conv, name_lower))
         .map(extract_message_match)
-        .collect()
+        .collect())
 }
 
 fn extract_message_match(conv: &serde_json::Value) -> MessageMatch {
@@ -596,20 +633,14 @@ async fn search_people_at(
     company_name: &str,
     name_lower: &str,
     slug_lower: &str,
-) -> Vec<PersonMatch> {
-    let search_results = client
-        .search_people(company_name, 0, 5)
-        .await
-        .unwrap_or_default();
-    let Some(elements) = search_results.get("elements").and_then(|e| e.as_array()) else {
-        return Vec::new();
-    };
-    elements
+) -> Result<Vec<PersonMatch>, ApiError> {
+    let search_results = client.search_people(company_name, 0, 5).await?;
+    Ok(elements_slice(&search_results)
         .iter()
         .filter_map(|el| el.get("items").and_then(|i| i.as_array()))
         .flatten()
         .filter_map(|item| match_search_person(item, name_lower, slug_lower))
-        .collect()
+        .collect())
 }
 
 fn match_search_person(
@@ -650,8 +681,10 @@ fn match_search_person(
     })
 }
 
-fn print_who_json(f: &WhoFindings) -> CliResult<()> {
-    let output = serde_json::json!({
+/// The output of `li who --json`. `failed` lists the checks whose request
+/// failed: their list is empty because nobody looked, not because nobody is there.
+fn who_json(f: &WhoFindings) -> Value {
+    serde_json::json!({
         "company": {
             "name": f.company.name,
             "slug": f.company.slug,
@@ -663,28 +696,52 @@ fn print_who_json(f: &WhoFindings) -> CliResult<()> {
             .iter()
             .map(|c| serde_json::json!({"name": c.name, "headline": c.headline, "publicId": c.public_id}))
             .collect::<Vec<_>>(),
-        "viewers": f.viewers
+        "viewers": f.viewers.found()
             .iter()
             .map(|v| serde_json::json!({"name": v.name, "headline": v.headline}))
             .collect::<Vec<_>>(),
-        "messages": f.messages
+        "messages": f.messages.found()
             .iter()
             .map(|m| serde_json::json!({"name": m.name, "lastMessage": m.last_msg, "conversationId": m.conv_id}))
             .collect::<Vec<_>>(),
-        "people": f.people
+        "people": f.people.found()
             .iter()
             .map(|p| serde_json::json!({"name": p.name, "headline": p.headline, "degree": p.degree, "publicId": p.public_id}))
             .collect::<Vec<_>>(),
-    });
-    print_json(&output)
+        "failed": f.failed_checks()
+            .iter()
+            .map(|(check, e)| serde_json::json!({"check": check, "error": e.to_string()}))
+            .collect::<Vec<_>>(),
+    })
 }
 
 fn print_who_report(f: &WhoFindings) {
     print_company_header(&f.company);
     print_connections_section(&f.connections);
-    print_viewers_section(&f.company.name, &f.viewers);
-    print_messages_section(&f.messages);
-    print_people_section(&f.company.name, &f.people);
+    print_viewers_section(&f.company.name, f.viewers.found());
+    print_messages_section(f.messages.found());
+    if let Check::Done(people) = &f.people {
+        print_people_section(&f.company.name, people);
+    }
+    if let Some(notice) = failed_checks_notice(f) {
+        println!("{notice}");
+    }
+}
+
+/// Which checks failed and why, or `None` when all of them were done.
+fn failed_checks_notice(f: &WhoFindings) -> Option<String> {
+    let failed = f.failed_checks();
+    if failed.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = failed
+        .iter()
+        .map(|(check, e)| format!("  {check}: {e}"))
+        .collect();
+    Some(format!(
+        "Not checked, because the request failed:\n{}",
+        lines.join("\n")
+    ))
 }
 
 fn print_company_header(company: &CompanySummary) {
@@ -893,10 +950,7 @@ pub async fn cmd_messages_send(
     }
 
     eprintln!("Sending message...");
-    let value = client
-        .send_group_message(&profile_urns, message)
-        .await
-        .map_err(|e| CliError::Other(format!("failed to send message: {e}")))?;
+    let value = client.send_group_message(&profile_urns, message).await?;
 
     if raw_json {
         print_json(&value)?;
@@ -1077,10 +1131,7 @@ pub async fn cmd_messages_reply(
     let (client, _path) = load_session_client()?;
     let conv_urn = ConversationUrn::from(conversation_id);
     eprintln!("Replying to conversation {}...", conversation_id);
-    let value = client
-        .reply_to_conversation(&conv_urn, message)
-        .await
-        .map_err(|e| CliError::Other(format!("failed to send reply: {e}")))?;
+    let value = client.reply_to_conversation(&conv_urn, message).await?;
 
     if raw_json {
         print_json(&value)?;
@@ -1134,4 +1185,67 @@ fn sender_display_name(msg: &Value) -> String {
         .and_then(|u| u.strip_prefix("urn:li:fsd_profile:"))
         .unwrap_or("unknown")
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn api_error(status: u16) -> ApiError {
+        ApiError::Api {
+            status,
+            body: "blocked".to_string(),
+            correlation_id: None,
+        }
+    }
+
+    fn findings(people: Result<Vec<PersonMatch>, ApiError>) -> WhoFindings {
+        let company = serde_json::json!({"name": "Acme"});
+        WhoFindings {
+            company: summarize_company(&company, "acme"),
+            connections: Vec::new(),
+            viewers: Check::Done(vec![ViewerMatch {
+                name: "(viewer from company)".to_string(),
+                headline: "Acme".to_string(),
+            }]),
+            messages: Check::Done(Vec::new()),
+            people: Check::new(people).expect("the session is valid"),
+        }
+    }
+
+    #[test]
+    fn who_names_a_failed_check_and_keeps_what_the_others_found() {
+        let findings = findings(Err(api_error(403)));
+
+        let json = who_json(&findings);
+        assert_eq!(json["people"], serde_json::json!([]));
+        assert_eq!(json["viewers"].as_array().map(Vec::len), Some(1));
+        assert_eq!(json["failed"].as_array().map(Vec::len), Some(1));
+        assert_eq!(json["failed"][0]["check"], "people");
+
+        let notice = failed_checks_notice(&findings).expect("one check failed");
+        assert!(
+            notice.starts_with("Not checked, because the request failed:\n  people: "),
+            "{notice}"
+        );
+        assert!(notice.contains("HTTP 403"), "{notice}");
+    }
+
+    #[test]
+    fn who_reports_no_failure_when_a_check_finds_nobody() {
+        let findings = findings(Ok(Vec::new()));
+        assert_eq!(who_json(&findings)["failed"], serde_json::json!([]));
+        assert_eq!(failed_checks_notice(&findings), None);
+    }
+
+    #[test]
+    fn who_stops_when_the_session_has_expired() {
+        for expired in [ApiError::Auth("expired".to_string()), api_error(401)] {
+            let err = Check::<ViewerMatch>::new(Err(expired)).expect_err("must stop");
+            assert_eq!(err.exit_code(), exit_code::AUTH);
+            assert!(err
+                .hint()
+                .is_some_and(|hint| hint.contains("li auth login")));
+        }
+    }
 }

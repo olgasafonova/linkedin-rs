@@ -36,7 +36,7 @@ pub async fn cmd_connections_list(opts: ConnectionsListOptions<'_>) -> CliResult
         return print_json(&value);
     }
 
-    let resp: ConnectionsResponse = serde_json::from_value(value.clone())
+    let resp: ConnectionsResponse = serde_json::from_value(value)
         .map_err(|e| CliError::Other(format!("failed to parse connections response: {e}")))?;
 
     if let Some(ref paging) = resp.paging {
@@ -53,38 +53,45 @@ pub async fn cmd_connections_list(opts: ConnectionsListOptions<'_>) -> CliResult
     }
 
     let kw_lower = opts.keyword_filter.map(str::to_lowercase);
-    let shown = print_connection_page(&resp.elements, opts.start as usize, kw_lower.as_deref());
+    let rows = numbered_matches(&resp.elements, opts.start, kw_lower.as_deref());
+    print_connection_rows(&rows);
 
-    if shown == 0 {
+    if rows.is_empty() {
         println!("(no matching connections)");
     }
 
     Ok(())
 }
 
-/// Print a slice of connection elements with optional keyword filtering.
-/// Returns the number of connections actually printed.
-fn print_connection_page(
-    elements: &[Value],
-    start_index: usize,
-    keyword_lower: Option<&str>,
-) -> usize {
-    let mut shown = 0;
-    for (i, element) in elements.iter().enumerate() {
-        if let Some(kw) = keyword_lower {
-            if !connection_matches_keyword(element, kw) {
-                continue;
-            }
-        }
-        shown += 1;
-        print_connection(start_index + i + 1, element);
+fn print_connection_rows(rows: &[(usize, &Value)]) {
+    for (number, element) in rows {
+        print_connection(*number, element);
         println!();
     }
-    shown
+}
+
+/// The connections on a page that match the keyword, each with its number.
+///
+/// The number is the place in the whole list, so it depends on `start` (how
+/// many connections come before this page) and never on how many were shown:
+/// a filter leaves gaps, and the next page goes on where this one ended.
+fn numbered_matches<'a>(
+    elements: &'a [Value],
+    start: u32,
+    keyword_lower: Option<&str>,
+) -> Vec<(usize, &'a Value)> {
+    elements
+        .iter()
+        .enumerate()
+        .filter(|(_, element)| {
+            keyword_lower.is_none_or(|keyword| connection_matches_keyword(element, keyword))
+        })
+        .map(|(i, element)| (start as usize + i + 1, element))
+        .collect()
 }
 
 /// Check whether a connection's name and headline contain the lowercase
-/// `keyword`. Returns true if no keyword is required.
+/// `keyword`.
 fn connection_matches_keyword(element: &Value, keyword_lower: &str) -> bool {
     let mini = element.get("miniProfile");
     let first = profile_str(mini, "firstName");
@@ -126,11 +133,9 @@ pub async fn cmd_connections_list_all(
             if offset == 0 {
                 print_fetch_all_header(&resp, keyword_filter);
             }
-            total_shown += print_connection_page(
-                &resp.elements,
-                offset as usize + total_shown,
-                kw_lower.as_deref(),
-            );
+            let rows = numbered_matches(&resp.elements, offset, kw_lower.as_deref());
+            print_connection_rows(&rows);
+            total_shown += rows.len();
         }
 
         let page_count = resp.elements.len() as u32;
@@ -690,6 +695,44 @@ fn connected_since_label(conn: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A full page of 40 connections; every tenth works at Acme.
+    fn full_page() -> Vec<Value> {
+        (1..=40)
+            .map(|n| {
+                let employer = if n % 10 == 0 { "Acme" } else { "Other" };
+                serde_json::json!({"miniProfile": {"firstName": "Kim", "occupation": employer}})
+            })
+            .collect()
+    }
+
+    fn row_numbers(elements: &[Value], start: u32, keyword: Option<&str>) -> Vec<usize> {
+        numbered_matches(elements, start, keyword)
+            .into_iter()
+            .map(|(number, _)| number)
+            .collect()
+    }
+
+    /// As `connections list --all` reads them: 40, 40 and 20.
+    #[test]
+    fn row_numbers_go_on_from_page_to_page_without_a_gap() {
+        let page = full_page();
+        let numbers = [
+            row_numbers(&page, 0, None),
+            row_numbers(&page, 40, None),
+            row_numbers(&page[..20], 80, None),
+        ]
+        .concat();
+        assert_eq!(numbers, (1..=100).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_keyword_leaves_out_rows_but_keeps_their_numbers() {
+        let page = full_page();
+        assert_eq!(row_numbers(&page, 0, Some("acme")), [10, 20, 30, 40]);
+        assert_eq!(row_numbers(&page, 40, Some("acme")), [50, 60, 70, 80]);
+        assert!(row_numbers(&page, 0, Some("nobody")).is_empty());
+    }
 
     #[test]
     fn batch_parser_strips_blanks_and_comments() {

@@ -269,7 +269,7 @@ pub fn find_fsd_profile_urn(value: &Value) -> Option<String> {
         Value::String(s) if s.starts_with("urn:li:fsd_profile:") => Some(s.clone()),
         Value::Object(map) => map.values().find_map(find_fsd_profile_urn),
         Value::Array(arr) => arr.iter().find_map(find_fsd_profile_urn),
-        _ => None,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => None,
     }
 }
 

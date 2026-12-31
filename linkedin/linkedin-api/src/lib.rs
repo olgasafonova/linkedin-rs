@@ -11,6 +11,9 @@
 //! endpoints, switch to `boring-tls` once reqwest supports it as a feature
 //! flag. See `re/tls_configuration.md` for details.
 
+// A library hands its messages to the caller. Exceptions need a reason.
+#![warn(clippy::print_stdout, clippy::print_stderr)]
+
 pub mod auth;
 pub mod client;
 mod cookie;
