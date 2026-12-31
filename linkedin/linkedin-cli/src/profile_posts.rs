@@ -14,6 +14,24 @@ use crate::profile_urn_cache::resolve_profile_urn_cached;
 use crate::session::load_session_client;
 use crate::util::truncate_with_ellipsis;
 
+/// Whether `profile posts` also fetches the author's first comment on each post
+/// (`--with-first-comment`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstComment {
+    Fetch,
+    Skip,
+}
+
+impl FirstComment {
+    pub fn from_flag(with_first_comment: bool) -> Self {
+        if with_first_comment {
+            Self::Fetch
+        } else {
+            Self::Skip
+        }
+    }
+}
+
 /// Handle `profile posts <public_id> [--count N] [--with-first-comment] [--json]`.
 ///
 /// Resolves the slug to a `fsd_profile` URN (through the on-disk cache in
@@ -30,7 +48,7 @@ use crate::util::truncate_with_ellipsis;
 pub async fn cmd_profile_posts(
     public_id: &str,
     count: u32,
-    with_first_comment: bool,
+    first_comment: FirstComment,
     raw_json: bool,
 ) -> CliResult<()> {
     let (client, _path) = load_session_client()?;
@@ -51,7 +69,7 @@ pub async fn cmd_profile_posts(
     let queried_urn = profile_urn.as_str();
     let mut posts: Vec<Value> = elements.iter().map(extract_post_data).collect();
 
-    if with_first_comment {
+    if first_comment == FirstComment::Fetch {
         attach_first_comments(&client, elements, &mut posts).await;
     }
 
@@ -63,7 +81,7 @@ pub async fn cmd_profile_posts(
             },
             "fetchedAt": chrono::Utc::now().to_rfc3339(),
             "count": posts.len(),
-            "withFirstComment": with_first_comment,
+            "withFirstComment": first_comment == FirstComment::Fetch,
             "posts": posts,
         });
         return print_json(&output);

@@ -6,7 +6,7 @@ use linkedin_api::urn::{InvitationUrn, ProfileUrn};
 
 use crate::error::{CliError, CliResult};
 use crate::session::load_session_client;
-use crate::util::{print_paging_header, require_yes, truncate_with_ellipsis};
+use crate::util::{print_paging_header, require_yes, truncate_with_ellipsis, Confirmation};
 
 /// Options for `connections list`. Bundles the five-argument call into a
 /// single struct so callers don't have to keep parameters straight by
@@ -204,9 +204,13 @@ fn finalize_fetch_all(
 
 /// Refuse to send one invitation without `--yes`. `who` is the person as the
 /// user knows them: the slug or URN they typed, or a name from a search.
-pub fn confirm_invite(who: &str, message: Option<&str>, confirmed: bool) -> CliResult<()> {
+pub fn confirm_invite(
+    who: &str,
+    message: Option<&str>,
+    confirmation: Confirmation,
+) -> CliResult<()> {
     require_yes(
-        confirmed,
+        confirmation,
         &format!(
             "send a REAL CONNECTION REQUEST to {who} {}",
             note_label(message)
@@ -229,10 +233,10 @@ fn note_label(message: Option<&str>) -> String {
 pub async fn cmd_connections_invite(
     public_id_or_urn: &str,
     message: Option<&str>,
-    confirmed: bool,
+    confirmation: Confirmation,
     raw_json: bool,
 ) -> CliResult<()> {
-    confirm_invite(public_id_or_urn, message, confirmed)?;
+    confirm_invite(public_id_or_urn, message, confirmation)?;
 
     let (client, _path) = load_session_client()?;
     let profile_urn = resolve_invite_target(&client, public_id_or_urn).await?;
@@ -290,7 +294,7 @@ fn parse_batch_targets(raw: &str) -> Vec<String> {
 fn confirmed_batch_targets(
     raw: &str,
     message: Option<&str>,
-    confirmed: bool,
+    confirmation: Confirmation,
 ) -> CliResult<Vec<String>> {
     let targets = parse_batch_targets(raw);
     if targets.is_empty() {
@@ -304,7 +308,7 @@ fn confirmed_batch_targets(
     };
     let names = truncate_with_ellipsis(&targets.join(", "), 200);
     require_yes(
-        confirmed,
+        confirmation,
         &format!("send {requests} ({names}) {}", note_label(message)),
     )?;
     Ok(targets)
@@ -373,7 +377,7 @@ pub struct InviteBatchOptions<'a> {
     pub message: Option<&'a str>,
     pub pacing_ms: u64,
     pub stop_on_error: bool,
-    pub confirmed: bool,
+    pub confirmation: Confirmation,
 }
 
 /// Handle `connections invite-batch --from-file <path|-> [--yes]`.
@@ -385,7 +389,7 @@ pub struct InviteBatchOptions<'a> {
 /// success/fail count.
 pub async fn cmd_connections_invite_batch(opts: InviteBatchOptions<'_>) -> CliResult<()> {
     let raw = read_batch_input(opts.from_file)?;
-    let targets = confirmed_batch_targets(&raw, opts.message, opts.confirmed)?;
+    let targets = confirmed_batch_targets(&raw, opts.message, opts.confirmation)?;
 
     let (client, _path) = load_session_client()?;
     let total = targets.len();
@@ -508,17 +512,17 @@ fn print_invitation_done(
 }
 
 /// Refuse to accept an invitation without `--yes`.
-fn confirm_accept(invitation_id: &str, confirmed: bool) -> CliResult<()> {
+fn confirm_accept(invitation_id: &str, confirmation: Confirmation) -> CliResult<()> {
     require_yes(
-        confirmed,
+        confirmation,
         &format!("accept the invitation {invitation_id} and connect you with its sender"),
     )
 }
 
 /// Refuse to withdraw an invitation without `--yes`.
-fn confirm_withdraw(invitation_id: &str, confirmed: bool) -> CliResult<()> {
+fn confirm_withdraw(invitation_id: &str, confirmation: Confirmation) -> CliResult<()> {
     require_yes(
-        confirmed,
+        confirmation,
         &format!("withdraw your invitation {invitation_id}, which can't be undone"),
     )
 }
@@ -527,10 +531,10 @@ fn confirm_withdraw(invitation_id: &str, confirmed: bool) -> CliResult<()> {
 pub async fn cmd_connections_accept(
     invitation_id: &str,
     shared_secret: &str,
-    confirmed: bool,
+    confirmation: Confirmation,
     raw_json: bool,
 ) -> CliResult<()> {
-    confirm_accept(invitation_id, confirmed)?;
+    confirm_accept(invitation_id, confirmation)?;
 
     let (client, _path) = load_session_client()?;
     let invitation_urn = InvitationUrn::from(build_invitation_urn(invitation_id));
@@ -543,10 +547,10 @@ pub async fn cmd_connections_accept(
 /// Handle `connections withdraw <invitation_id> [--yes] [--json]`.
 pub async fn cmd_connections_withdraw(
     invitation_id: &str,
-    confirmed: bool,
+    confirmation: Confirmation,
     raw_json: bool,
 ) -> CliResult<()> {
-    confirm_withdraw(invitation_id, confirmed)?;
+    confirm_withdraw(invitation_id, confirmation)?;
 
     let (client, _path) = load_session_client()?;
     let invitation_urn = InvitationUrn::from(build_invitation_urn(invitation_id));
@@ -786,40 +790,57 @@ slug-three
     #[test]
     fn invite_without_yes_names_the_person_and_the_note() {
         assert_eq!(
-            refusal(confirm_invite("jane-doe", None, false)),
+            refusal(confirm_invite("jane-doe", None, Confirmation::Missing)),
             "this will send a REAL CONNECTION REQUEST to jane-doe without a note. \
              Pass --yes to confirm."
         );
         assert_eq!(
-            refusal(confirm_invite("jane-doe", Some("Hi Jane"), false)),
+            refusal(confirm_invite(
+                "jane-doe",
+                Some("Hi Jane"),
+                Confirmation::Missing
+            )),
             "this will send a REAL CONNECTION REQUEST to jane-doe with the note \"Hi Jane\". \
              Pass --yes to confirm."
         );
-        assert!(confirm_invite("jane-doe", None, true).is_ok());
+        assert!(confirm_invite("jane-doe", None, Confirmation::Given).is_ok());
     }
 
     #[test]
     fn invite_batch_without_yes_says_how_many_invitations_it_would_send() {
         let list = "# meetup\njane-doe\n\njohn-roe\nurn:li:fsd_profile:ACoAAA111\n";
         assert_eq!(
-            refusal(confirmed_batch_targets(list, Some("Hi"), false)),
+            refusal(confirmed_batch_targets(
+                list,
+                Some("Hi"),
+                Confirmation::Missing
+            )),
             "this will send 3 REAL CONNECTION REQUESTS \
              (jane-doe, john-roe, urn:li:fsd_profile:ACoAAA111) with the note \"Hi\". \
              Pass --yes to confirm."
         );
         assert_eq!(
-            refusal(confirmed_batch_targets("jane-doe", None, false)),
+            refusal(confirmed_batch_targets(
+                "jane-doe",
+                None,
+                Confirmation::Missing
+            )),
             "this will send 1 REAL CONNECTION REQUEST (jane-doe) without a note. \
              Pass --yes to confirm."
         );
-        assert_eq!(confirmed_batch_targets(list, None, true).unwrap().len(), 3);
+        assert_eq!(
+            confirmed_batch_targets(list, None, Confirmation::Given)
+                .unwrap()
+                .len(),
+            3
+        );
     }
 
     #[test]
     fn invite_batch_refuses_an_empty_list_with_and_without_yes() {
-        for confirmed in [true, false] {
+        for confirmation in [Confirmation::Given, Confirmation::Missing] {
             assert_eq!(
-                confirmed_batch_targets("# nobody\n\n", None, confirmed)
+                confirmed_batch_targets("# nobody\n\n", None, confirmation)
                     .unwrap_err()
                     .to_string(),
                 "no targets in input (every line was blank or a comment)"
@@ -830,17 +851,20 @@ slug-three
     #[test]
     fn accept_and_withdraw_without_yes_name_the_invitation() {
         assert_eq!(
-            refusal(confirm_accept("7000000000000000001", false)),
+            refusal(confirm_accept("7000000000000000001", Confirmation::Missing)),
             "this will accept the invitation 7000000000000000001 and connect you with its \
              sender. Pass --yes to confirm."
         );
         assert_eq!(
-            refusal(confirm_withdraw("7000000000000000001", false)),
+            refusal(confirm_withdraw(
+                "7000000000000000001",
+                Confirmation::Missing
+            )),
             "this will withdraw your invitation 7000000000000000001, which can't be undone. \
              Pass --yes to confirm."
         );
-        assert!(confirm_accept("7000000000000000001", true).is_ok());
-        assert!(confirm_withdraw("7000000000000000001", true).is_ok());
+        assert!(confirm_accept("7000000000000000001", Confirmation::Given).is_ok());
+        assert!(confirm_withdraw("7000000000000000001", Confirmation::Given).is_ok());
     }
 
     #[test]

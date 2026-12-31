@@ -12,6 +12,9 @@ unsafe_code = "forbid"
 # A `match` on a fixed list names every case, so that the compiler refuses a new
 # one that nobody handles. Never split a flat `match` to lower a complexity score.
 wildcard_enum_match_arm = "warn"
+# At most one true/false argument: two can be swapped in a call, and it still
+# compiles. Give the second one an enum, as `Confirmation` does for `--yes`.
+fn_params_excessive_bools = "warn"
 excessive_nesting = "warn"
 too_many_lines = "warn"
 unwrap_used = "warn"
