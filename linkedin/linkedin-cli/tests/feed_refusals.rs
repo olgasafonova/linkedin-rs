@@ -1,4 +1,5 @@
-//! `li feed react` and `li feed post` refuse with exit code 4 (input error).
+//! `li feed react`, `li feed comment` and `li feed post` refuse with exit code 4
+//! (input error).
 //!
 //! These tests run the real program, because the exit code is what a script
 //! sees. The home folder is an empty one, so there is no login: a command that
@@ -31,6 +32,18 @@ mod tests {
         assert_eq!(
             message,
             "error: this will place a REAL PRAISE reaction visible to the post's author. \
+             Pass --yes to confirm.\n"
+        );
+    }
+
+    #[test]
+    fn comment_without_yes_is_an_input_error() {
+        let post = "urn:li:activity:7000000000000000001";
+        let (code, message) = li_feed(&["comment", post, "Hello"]);
+        assert_eq!(code, Some(4), "{message}");
+        assert_eq!(
+            message,
+            "error: this will create a REAL COMMENT on a LinkedIn post. \
              Pass --yes to confirm.\n"
         );
     }
