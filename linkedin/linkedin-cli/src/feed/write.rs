@@ -2,7 +2,7 @@
 
 use crate::error::{CliError, CliResult};
 use crate::session::load_session_client;
-use crate::util::{truncate_with_ellipsis, Confirmation};
+use crate::util::{require_yes, truncate_with_ellipsis, Confirmation};
 
 use super::helpers::print_json;
 use super::urn::resolve_post_urn;
@@ -13,16 +13,13 @@ pub async fn cmd_feed_react(
     confirmation: Confirmation,
     raw_json: bool,
 ) -> CliResult<()> {
-    if confirmation == Confirmation::Missing {
-        return Err(CliError::Other(format!(
-            "this will place a REAL {} reaction visible to the post's author. \
-             Pass --yes to confirm.",
-            reaction_type.to_uppercase()
-        )));
-    }
+    let rt_upper = reaction_type.to_uppercase();
+    require_yes(
+        confirmation,
+        &format!("place a REAL {rt_upper} reaction visible to the post's author"),
+    )?;
 
     let resolved_urn = resolve_post_urn(post_urn)?;
-    let rt_upper = reaction_type.to_uppercase();
     let (client, _path) = load_session_client()?;
 
     eprintln!("Reacting to {} with {}...", resolved_urn, rt_upper);
@@ -124,7 +121,7 @@ pub async fn cmd_feed_post(
 ) -> CliResult<()> {
     let vis_upper = visibility.to_uppercase();
     if vis_upper != "ANYONE" && vis_upper != "CONNECTIONS_ONLY" {
-        return Err(CliError::Other(format!(
+        return Err(CliError::Input(format!(
             "invalid visibility '{}'. Must be ANYONE or CONNECTIONS_ONLY",
             visibility
         )));
@@ -137,7 +134,7 @@ pub async fn cmd_feed_post(
         eprintln!("  Text: {}", truncate_with_ellipsis(text, 200));
         eprintln!();
         eprintln!("Use --yes to confirm and publish this post.");
-        return Err(CliError::Other(
+        return Err(CliError::Input(
             "post not confirmed (use --yes to publish)".to_string(),
         ));
     }
