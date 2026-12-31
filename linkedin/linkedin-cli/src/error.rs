@@ -15,6 +15,11 @@ pub enum CliError {
     #[error("API call failed: {0}")]
     Api(#[from] ApiError),
 
+    /// The same, with what the command was doing, for a command that makes more
+    /// than one request or whose request needs a name. Made by `CliError::during`.
+    #[error("{doing}: {source}")]
+    ApiDuring { doing: String, source: ApiError },
+
     /// Session loading, expiry, or cookie-file I/O.
     #[error("{0}")]
     Session(String),
@@ -44,22 +49,18 @@ pub mod exit_code {
 }
 
 impl CliError {
+    /// For `map_err`: says what the command was doing and keeps the kind of
+    /// error. A `format!` into `Other` would lose the exit code and the hint.
+    pub fn during(doing: impl Into<String>) -> impl FnOnce(ApiError) -> Self {
+        let doing = doing.into();
+        move |source| CliError::ApiDuring { doing, source }
+    }
+
     /// Classify the error into a script-friendly exit code.
     pub fn exit_code(&self) -> i32 {
         match self {
             CliError::Session(_) => exit_code::AUTH,
-            CliError::Api(ApiError::Auth(_)) => exit_code::AUTH,
-            CliError::Api(ApiError::Api { status: 401, .. }) => exit_code::AUTH,
-            // A slug that will never resolve is bad input, not a failing
-            // API. Scripts can branch on this without parsing the message.
-            CliError::Api(ApiError::ProfileResolution { reason, .. }) => match reason {
-                ProfileResolutionFailure::NotFound
-                | ProfileResolutionFailure::SelfSlugUnsupported => exit_code::INPUT,
-                ProfileResolutionFailure::RateLimited | ProfileResolutionFailure::Inconclusive => {
-                    exit_code::API
-                }
-            },
-            CliError::Api(_) => exit_code::API,
+            CliError::Api(e) | CliError::ApiDuring { source: e, .. } => api_exit_code(e),
             CliError::Input(_) => exit_code::INPUT,
             CliError::Cache(_) | CliError::Other(_) => 1,
         }
@@ -69,18 +70,44 @@ impl CliError {
     /// than substring-matched against the formatted message.
     pub fn hint(&self) -> Option<&'static str> {
         match self {
-            CliError::Api(ApiError::Auth(_)) | CliError::Session(_) => Some(STALE_SESSION_HINT),
-            CliError::Api(ApiError::ProfileResolution { reason, .. }) => {
-                Some(resolution_hint(*reason))
-            }
-            CliError::Api(ApiError::Api { status, body, .. }) => api_status_hint(*status, body),
-            CliError::Api(ApiError::Http(e)) if e.is_timeout() => Some(TIMEOUT_HINT),
+            CliError::Session(_) => Some(STALE_SESSION_HINT),
+            CliError::Api(e) | CliError::ApiDuring { source: e, .. } => api_hint(e),
             CliError::Input(msg) if msg.contains("out of range") => Some(
                 "Hint: rerun the parent command (e.g. 'li search people \"…\"' or 'li feed list') first \
                  to populate the cache.",
             ),
-            CliError::Api(_) | CliError::Cache(_) | CliError::Input(_) | CliError::Other(_) => None,
+            CliError::Cache(_) | CliError::Input(_) | CliError::Other(_) => None,
         }
+    }
+}
+
+fn api_exit_code(error: &ApiError) -> i32 {
+    match error {
+        ApiError::Auth(_) | ApiError::Api { status: 401, .. } => exit_code::AUTH,
+        // A slug that will never resolve is bad input, not a failing
+        // API. Scripts can branch on this without parsing the message.
+        ApiError::ProfileResolution { reason, .. } => match reason {
+            ProfileResolutionFailure::NotFound | ProfileResolutionFailure::SelfSlugUnsupported => {
+                exit_code::INPUT
+            }
+            ProfileResolutionFailure::RateLimited | ProfileResolutionFailure::Inconclusive => {
+                exit_code::API
+            }
+        },
+        ApiError::Http(_)
+        | ApiError::Json(_)
+        | ApiError::Api { .. }
+        | ApiError::InvalidInput(_) => exit_code::API,
+    }
+}
+
+fn api_hint(error: &ApiError) -> Option<&'static str> {
+    match error {
+        ApiError::Auth(_) => Some(STALE_SESSION_HINT),
+        ApiError::ProfileResolution { reason, .. } => Some(resolution_hint(*reason)),
+        ApiError::Api { status, body, .. } => api_status_hint(*status, body),
+        ApiError::Http(e) if e.is_timeout() => Some(TIMEOUT_HINT),
+        ApiError::Http(_) | ApiError::Json(_) | ApiError::InvalidInput(_) => None,
     }
 }
 
@@ -199,6 +226,28 @@ mod tests {
         assert_eq!(api_err(429, "").exit_code(), exit_code::API);
         assert_eq!(api_err(500, "").exit_code(), exit_code::API);
         assert_eq!(CliError::Input("…".into()).exit_code(), exit_code::INPUT);
+    }
+
+    /// What `inbox` and the other commands with several requests rely on.
+    #[test]
+    fn an_api_error_keeps_its_exit_code_and_hint_when_it_says_what_was_being_done() {
+        let during = |status| {
+            CliError::during("failed to fetch messages")(ApiError::Api {
+                status,
+                body: "refused".to_string(),
+                correlation_id: None,
+            })
+        };
+        for (status, code) in [(401, exit_code::AUTH), (403, exit_code::API)] {
+            let error = during(status);
+            assert_eq!(error.exit_code(), code);
+            assert!(error.hint().is_some());
+            assert_eq!(error.hint(), api_err(status, "refused").hint());
+        }
+        assert_eq!(
+            during(403).to_string(),
+            "failed to fetch messages: API error (HTTP 403): refused"
+        );
     }
 
     #[test]
