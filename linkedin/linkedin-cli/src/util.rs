@@ -21,18 +21,36 @@ pub fn exit_on_err(result: CliResult<()>) {
     }
 }
 
+/// Whether the user gave `--yes`. A type of its own and not a `bool`, so that a
+/// call that swaps it with another flag, such as `raw_json`, does not compile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirmation {
+    Given,
+    Missing,
+}
+
+impl Confirmation {
+    pub fn from_yes_flag(yes: bool) -> Self {
+        if yes {
+            Self::Given
+        } else {
+            Self::Missing
+        }
+    }
+}
+
 /// Refuse a command that reaches real people unless `--yes` was given.
 ///
 /// `effect` finishes the sentence "this will ..." and names who or what is
 /// affected. Call it before loading the session, so that a refused command
 /// sends nothing and works without a login.
-pub fn require_yes(confirmed: bool, effect: &str) -> CliResult<()> {
-    if confirmed {
-        return Ok(());
+pub fn require_yes(confirmation: Confirmation, effect: &str) -> CliResult<()> {
+    match confirmation {
+        Confirmation::Given => Ok(()),
+        Confirmation::Missing => Err(CliError::Input(format!(
+            "this will {effect}. Pass --yes to confirm."
+        ))),
     }
-    Err(CliError::Input(format!(
-        "this will {effect}. Pass --yes to confirm."
-    )))
 }
 
 /// Truncate a string to at most `max_chars` characters, safely handling

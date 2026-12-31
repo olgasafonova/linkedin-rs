@@ -6,9 +6,9 @@ use linkedin_api::urn::{extract_activity_urn, ActivityUrn};
 use crate::connections::{cmd_connections_invite, confirm_invite};
 use crate::error::{CliError, CliResult};
 use crate::list_cache::{row_by_number, with_list_start};
-use crate::profile::cmd_profile_view;
+use crate::profile::{cmd_profile_view, ProfileOutput};
 use crate::session::load_session_client;
-use crate::util::{print_paging_header, require_yes, truncate_with_ellipsis};
+use crate::util::{print_paging_header, require_yes, truncate_with_ellipsis, Confirmation};
 
 /// Handle `search people <keywords> [--count N] [--start N] [--json]`.
 ///
@@ -229,14 +229,14 @@ fn confirmed_post_urn(
     cache: &Value,
     index: usize,
     reaction: &str,
-    confirmed: bool,
+    confirmation: Confirmation,
 ) -> CliResult<ActivityUrn> {
     let sfu = search_item_at(cache, "searchFeedUpdate", index, "posts search")?;
     let update = sfu.get("update").unwrap_or(&sfu);
     let urn = activity_urn_from_update(update)
         .ok_or_else(|| CliError::Other(format!("search result {} has no activity URN", index)))?;
     require_yes(
-        confirmed,
+        confirmation,
         &format!(
             "place a REAL {reaction} reaction on the post by {} ({urn}), visible to its author",
             post_author(update)
@@ -349,12 +349,12 @@ pub async fn cmd_search_posts(
 pub async fn cmd_search_react(
     index: usize,
     reaction_type: &str,
-    confirmed: bool,
+    confirmation: Confirmation,
     raw_json: bool,
 ) -> CliResult<()> {
     let rt_upper = reaction_type.to_uppercase();
     let cache = load_search_cache("posts")?;
-    let activity_urn = confirmed_post_urn(&cache, index, &rt_upper, confirmed)?;
+    let activity_urn = confirmed_post_urn(&cache, index, &rt_upper, confirmation)?;
     let (client, _path) = load_session_client()?;
 
     eprintln!("Reacting to {} with {}...", activity_urn, rt_upper);
@@ -372,7 +372,7 @@ pub async fn cmd_search_react(
 pub async fn cmd_search_view(index: usize, raw_json: bool) -> CliResult<()> {
     let slug = resolve_search_person_slug(index)?;
     eprintln!("Loading profile '{}'...", slug);
-    cmd_profile_view(&slug, raw_json, false).await
+    cmd_profile_view(&slug, ProfileOutput::from_json_flag(raw_json)).await
 }
 
 /// Handle `search invite <index> [--message ...] [--yes] [--json]`.
@@ -386,17 +386,17 @@ pub async fn cmd_search_view(index: usize, raw_json: bool) -> CliResult<()> {
 pub async fn cmd_search_invite(
     index: usize,
     message: Option<&str>,
-    confirmed: bool,
+    confirmation: Confirmation,
     raw_json: bool,
 ) -> CliResult<()> {
     let cache = load_search_cache("people")?;
-    let target = confirmed_person_target(&cache, index, message, confirmed)?;
+    let target = confirmed_person_target(&cache, index, message, confirmation)?;
     eprintln!(
         "Inviting {} via cached search result #{}",
         target.label(),
         index
     );
-    cmd_connections_invite(&target.invite_arg(), message, confirmed, raw_json).await
+    cmd_connections_invite(&target.invite_arg(), message, confirmation, raw_json).await
 }
 
 /// Resolved target for a cached search result.
@@ -430,10 +430,10 @@ fn confirmed_person_target(
     cache: &Value,
     index: usize,
     message: Option<&str>,
-    confirmed: bool,
+    confirmation: Confirmation,
 ) -> CliResult<SearchPersonTarget> {
     let target = search_person_target_at(cache, index)?;
-    confirm_invite(&target.label(), message, confirmed)?;
+    confirm_invite(&target.label(), message, confirmation)?;
     Ok(target)
 }
 
@@ -581,11 +581,16 @@ mod tests {
             }),
         );
         assert_eq!(
-            refusal(confirmed_person_target(&cache, 6, Some("Hi Jane"), false)),
+            refusal(confirmed_person_target(
+                &cache,
+                6,
+                Some("Hi Jane"),
+                Confirmation::Missing
+            )),
             "this will send a REAL CONNECTION REQUEST to Jane Doe (jane-doe) with the note \
              \"Hi Jane\". Pass --yes to confirm."
         );
-        let target = confirmed_person_target(&cache, 6, None, true).unwrap();
+        let target = confirmed_person_target(&cache, 6, None, Confirmation::Given).unwrap();
         assert_eq!(target.invite_arg(), "urn:li:fsd_profile:ACoAAA111");
     }
 
@@ -599,12 +604,17 @@ mod tests {
             }}),
         );
         assert_eq!(
-            refusal(confirmed_post_urn(&cache, 6, "PRAISE", false)),
+            refusal(confirmed_post_urn(
+                &cache,
+                6,
+                "PRAISE",
+                Confirmation::Missing
+            )),
             "this will place a REAL PRAISE reaction on the post by Jane Doe \
              (urn:li:activity:7000000000000000001), visible to its author. \
              Pass --yes to confirm."
         );
-        let urn = confirmed_post_urn(&cache, 6, "PRAISE", true).unwrap();
+        let urn = confirmed_post_urn(&cache, 6, "PRAISE", Confirmation::Given).unwrap();
         assert_eq!(urn.to_string(), "urn:li:activity:7000000000000000001");
     }
 
@@ -613,13 +623,13 @@ mod tests {
     fn search_actions_check_the_number_before_yes() {
         let people = cache_with("entityResult", json!({}));
         let posts = cache_with("searchFeedUpdate", json!({}));
-        for confirmed in [true, false] {
+        for confirmation in [Confirmation::Given, Confirmation::Missing] {
             assert_eq!(
-                refusal(confirmed_person_target(&people, 1, None, confirmed)),
+                refusal(confirmed_person_target(&people, 1, None, confirmation)),
                 "number 1 is out of range (last people search shows 6 to 6)"
             );
             assert_eq!(
-                refusal(confirmed_post_urn(&posts, 1, "LIKE", confirmed)),
+                refusal(confirmed_post_urn(&posts, 1, "LIKE", confirmation)),
                 "number 1 is out of range (last posts search shows 6 to 6)"
             );
         }

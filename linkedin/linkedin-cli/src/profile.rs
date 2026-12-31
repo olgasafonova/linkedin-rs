@@ -47,21 +47,40 @@ pub async fn cmd_profile_me(raw_json: bool) -> CliResult<()> {
     Ok(())
 }
 
+/// What `profile view` prints. `--json` and `--summary` exclude each other, so
+/// this is one choice of three and not two flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileOutput {
+    Text,
+    /// The whole response (`--json`).
+    FullJson,
+    /// The few fields that scripts need (`--summary`).
+    SummaryJson,
+}
+
+impl ProfileOutput {
+    pub fn from_json_flag(json: bool) -> Self {
+        if json {
+            Self::FullJson
+        } else {
+            Self::Text
+        }
+    }
+}
+
 /// Handle `profile view <public_id> [--json|--summary]`.
 ///
 /// Loads the session, creates a client, calls the identity/profiles endpoint
 /// with decoration for full field projection, and prints the result.
-pub async fn cmd_profile_view(public_id: &str, raw_json: bool, summary: bool) -> CliResult<()> {
+pub async fn cmd_profile_view(public_id: &str, output: ProfileOutput) -> CliResult<()> {
     let (client, _path) = load_session_client()?;
 
     let profile = client.get_profile(public_id).await?;
 
-    if summary {
-        print_json(&extract_profile_summary(&profile))?;
-    } else if raw_json {
-        print_json(&profile)?;
-    } else {
-        print_profile_summary(&profile);
+    match output {
+        ProfileOutput::Text => print_profile_summary(&profile),
+        ProfileOutput::FullJson => print_json(&profile)?,
+        ProfileOutput::SummaryJson => print_json(&extract_profile_summary(&profile))?,
     }
 
     Ok(())

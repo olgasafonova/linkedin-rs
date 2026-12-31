@@ -10,7 +10,7 @@ use crate::error::{exit_code, CliError, CliResult};
 use crate::graphql_print::{print_graphql_conversation, print_graphql_message};
 use crate::session::load_session_client;
 use crate::spam::{is_spam_conversation, is_spam_invitation};
-use crate::util::truncate_with_ellipsis;
+use crate::util::{truncate_with_ellipsis, Confirmation};
 
 /// URN prefixes recognised as already-resolved member identifiers.
 const PROFILE_URN_PREFIXES: &[&str] = &[
@@ -69,12 +69,29 @@ fn elements_slice(value: &Value) -> &[Value] {
         .unwrap_or(&[])
 }
 
+/// What `inbox` does with likely recruiter spam: `--all` shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spam {
+    Hide,
+    Show,
+}
+
+impl Spam {
+    pub fn from_all_flag(all: bool) -> Self {
+        if all {
+            Self::Show
+        } else {
+            Self::Hide
+        }
+    }
+}
+
 /// Handle `inbox [--json] [--all]`.
 ///
 /// Shows a daily summary: unread messages, pending invitations, and
 /// recent unread notifications in one view. Filters likely recruiter
 /// spam by default; use `--all` to see everything.
-pub async fn cmd_inbox(raw_json: bool, show_all: bool) -> CliResult<()> {
+pub async fn cmd_inbox(raw_json: bool, spam: Spam) -> CliResult<()> {
     let (client, _path) = load_session_client()?;
 
     // Fetch all three concurrently. The client's request throttle still
@@ -100,21 +117,21 @@ pub async fn cmd_inbox(raw_json: bool, show_all: bool) -> CliResult<()> {
         return print_json(&combined);
     }
 
-    print_unread_messages_section(&conversations, show_all);
+    print_unread_messages_section(&conversations, spam);
     println!();
-    print_pending_invitations_section(&invitations, show_all);
+    print_pending_invitations_section(&invitations, spam);
     println!();
     print_unread_notifications_section(&notifications);
     Ok(())
 }
 
-fn print_unread_messages_section(conversations: &Value, show_all: bool) {
+fn print_unread_messages_section(conversations: &Value, spam: Spam) {
     let unread: Vec<&Value> = elements_slice(conversations)
         .iter()
         .filter(|c| is_unread_conversation(c))
         .collect();
 
-    let (displayed, spam_count) = filter_spam(unread.as_slice(), show_all, is_spam_conversation);
+    let (displayed, spam_count) = filter_spam(unread.as_slice(), spam, is_spam_conversation);
 
     println!("Unread Messages ({})", displayed.len());
     println!("---");
@@ -143,13 +160,13 @@ fn is_unread_conversation(conv: &Value) -> bool {
     read_false || has_unread
 }
 
-/// Split a slice into (displayed, hidden_count) using `is_spam`. When
-/// `show_all` is true everything is displayed and the hidden count is 0.
-fn filter_spam<'a, F>(items: &[&'a Value], show_all: bool, is_spam: F) -> (Vec<&'a Value>, usize)
+/// Split a slice into (displayed, hidden_count) using `is_spam`. With
+/// `Spam::Show` everything is displayed and the hidden count is 0.
+fn filter_spam<'a, F>(items: &[&'a Value], spam: Spam, is_spam: F) -> (Vec<&'a Value>, usize)
 where
     F: Fn(&Value) -> bool,
 {
-    if show_all {
+    if spam == Spam::Show {
         return (items.to_vec(), 0);
     }
     let mut displayed = Vec::with_capacity(items.len());
@@ -207,9 +224,9 @@ fn first_message_body(conv: &Value) -> Option<String> {
         .and_then(extract_message_body)
 }
 
-fn print_pending_invitations_section(invitations: &Value, show_all: bool) {
+fn print_pending_invitations_section(invitations: &Value, spam: Spam) {
     let inv_refs: Vec<&Value> = elements_slice(invitations).iter().collect();
-    let (displayed, spam_count) = filter_spam(inv_refs.as_slice(), show_all, is_spam_invitation);
+    let (displayed, spam_count) = filter_spam(inv_refs.as_slice(), spam, is_spam_invitation);
 
     println!("Pending Invitations ({})", displayed.len());
     println!("---");
@@ -931,11 +948,11 @@ pub async fn cmd_messages_read(
 pub async fn cmd_messages_send(
     recipients: &[String],
     message: &str,
-    confirmed: bool,
+    confirmation: Confirmation,
     raw_json: bool,
 ) -> CliResult<()> {
     let names = recipients.join(", ");
-    if !confirmed {
+    if confirmation == Confirmation::Missing {
         return Err(CliError::Input(send_confirmation_error(&names, message)));
     }
 
@@ -1119,10 +1136,10 @@ fn format_ambiguous_error(name: &str, matches: &[NameMatch]) -> String {
 pub async fn cmd_messages_reply(
     conversation_id: &str,
     message: &str,
-    confirmed: bool,
+    confirmation: Confirmation,
     raw_json: bool,
 ) -> CliResult<()> {
-    if !confirmed {
+    if confirmation == Confirmation::Missing {
         return preview_thread_then_abort(conversation_id, message).await;
     }
 
@@ -1188,6 +1205,18 @@ fn sender_display_name(msg: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spam_is_counted_when_hidden_and_listed_when_shown() {
+        let (spam, friend) = (serde_json::json!("spam"), serde_json::json!("friend"));
+        let items = [&spam, &friend];
+        let is_spam = |item: &Value| item == "spam";
+        assert_eq!(filter_spam(&items, Spam::Hide, is_spam), (vec![&friend], 1));
+        assert_eq!(
+            filter_spam(&items, Spam::Show, is_spam),
+            (vec![&spam, &friend], 0)
+        );
+    }
 
     fn api_error(status: u16) -> ApiError {
         ApiError::Api {

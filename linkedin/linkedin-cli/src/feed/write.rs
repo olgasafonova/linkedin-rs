@@ -2,7 +2,7 @@
 
 use crate::error::{CliError, CliResult};
 use crate::session::load_session_client;
-use crate::util::truncate_with_ellipsis;
+use crate::util::{truncate_with_ellipsis, Confirmation};
 
 use super::helpers::print_json;
 use super::urn::resolve_post_urn;
@@ -10,10 +10,10 @@ use super::urn::resolve_post_urn;
 pub async fn cmd_feed_react(
     post_urn: &str,
     reaction_type: &str,
-    confirmed: bool,
+    confirmation: Confirmation,
     raw_json: bool,
 ) -> CliResult<()> {
-    if !confirmed {
+    if confirmation == Confirmation::Missing {
         return Err(CliError::Other(format!(
             "this will place a REAL {} reaction visible to the post's author. \
              Pass --yes to confirm.",
@@ -64,12 +64,12 @@ pub struct FeedCommentOptions<'a> {
     pub text: &'a str,
     /// Comment as a company page the session member administers.
     pub as_org: Option<&'a str>,
-    pub confirmed: bool,
+    pub confirmation: Confirmation,
     pub raw_json: bool,
 }
 
 pub async fn cmd_feed_comment(opts: FeedCommentOptions<'_>) -> CliResult<()> {
-    if !opts.confirmed {
+    if opts.confirmation == Confirmation::Missing {
         return Err(CliError::Input(
             "this will create a REAL COMMENT on a LinkedIn post. \
              Pass --yes to confirm."
@@ -119,7 +119,7 @@ fn normalize_org_urn(input: &str) -> CliResult<String> {
 pub async fn cmd_feed_post(
     text: &str,
     visibility: &str,
-    confirmed: bool,
+    confirmation: Confirmation,
     raw_json: bool,
 ) -> CliResult<()> {
     let vis_upper = visibility.to_uppercase();
@@ -130,7 +130,7 @@ pub async fn cmd_feed_post(
         )));
     }
 
-    if !confirmed {
+    if confirmation == Confirmation::Missing {
         eprintln!("WARNING: This will create a REAL post on your LinkedIn account!");
         eprintln!();
         eprintln!("  Visibility: {}", vis_upper);

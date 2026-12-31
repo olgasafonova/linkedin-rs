@@ -1,4 +1,15 @@
-use clap::{Parser, Subcommand};
+use clap::builder::{BoolishValueParser, TypedValueParser};
+use clap::{ArgAction, Parser, Subcommand};
+
+use crate::messages::Spam;
+use crate::profile_posts::FirstComment;
+use crate::util::Confirmation;
+
+/// Read a flag as a type of its own instead of a `bool`, so that it can't be
+/// swapped with another flag on its way to the command.
+fn flag<T: Clone + Send + Sync + 'static>(from: fn(bool) -> T) -> impl TypedValueParser<Value = T> {
+    BoolishValueParser::new().map(from)
+}
 
 #[derive(Parser)]
 #[command(name = "li")]
@@ -62,8 +73,8 @@ pub enum Commands {
         json: bool,
 
         /// Show all messages including likely recruiter spam
-        #[arg(long)]
-        all: bool,
+        #[arg(long, action = ArgAction::SetTrue, value_parser = flag(Spam::from_all_flag))]
+        all: Spam,
     },
     /// Who do you know at a company? Network overlap in one command.
     Who {
@@ -272,8 +283,8 @@ pub enum FeedWriteAction {
         reaction_type: String,
 
         /// Confirm the action. Without this flag the command refuses.
-        #[arg(long)]
-        yes: bool,
+        #[arg(long, action = ArgAction::SetTrue, value_parser = flag(Confirmation::from_yes_flag))]
+        yes: Confirmation,
 
         /// Output raw JSON instead of human-readable format
         #[arg(long)]
@@ -309,8 +320,8 @@ pub enum FeedWriteAction {
         as_org: Option<String>,
 
         /// Confirm the action. Without this flag the command refuses.
-        #[arg(long)]
-        yes: bool,
+        #[arg(long, action = ArgAction::SetTrue, value_parser = flag(Confirmation::from_yes_flag))]
+        yes: Confirmation,
 
         /// Output raw JSON instead of human-readable format
         #[arg(long)]
@@ -329,8 +340,8 @@ pub enum FeedWriteAction {
         visibility: String,
 
         /// Confirm the action. Without this flag the command refuses.
-        #[arg(long)]
-        yes: bool,
+        #[arg(long, action = ArgAction::SetTrue, value_parser = flag(Confirmation::from_yes_flag))]
+        yes: Confirmation,
 
         /// Output raw JSON instead of human-readable format
         #[arg(long)]
@@ -407,8 +418,8 @@ pub enum ProfileAction {
         /// Also fetch comments per post and surface URLs from the author's own
         /// first comment under `firstCommentByAuthor`. Doubles the API calls,
         /// so opt-in.
-        #[arg(long)]
-        with_first_comment: bool,
+        #[arg(long, action = ArgAction::SetTrue, value_parser = flag(FirstComment::from_flag))]
+        with_first_comment: FirstComment,
 
         /// Output raw JSON instead of a human-readable summary.
         #[arg(long)]
@@ -454,8 +465,8 @@ pub enum ConnectionsAction {
         message: Option<String>,
 
         /// Confirm the action. Without this flag the command refuses.
-        #[arg(long)]
-        yes: bool,
+        #[arg(long, action = ArgAction::SetTrue, value_parser = flag(Confirmation::from_yes_flag))]
+        yes: Confirmation,
 
         /// Output raw JSON instead of human-readable format
         #[arg(long)]
@@ -488,8 +499,8 @@ pub enum ConnectionsAction {
         stop_on_error: bool,
 
         /// Confirm the action. Without this flag the command refuses.
-        #[arg(long)]
-        yes: bool,
+        #[arg(long, action = ArgAction::SetTrue, value_parser = flag(Confirmation::from_yes_flag))]
+        yes: Confirmation,
     },
     /// List pending (received) connection invitations
     Invitations {
@@ -535,8 +546,8 @@ pub enum ConnectionsAction {
         secret: String,
 
         /// Confirm the action. Without this flag the command refuses.
-        #[arg(long)]
-        yes: bool,
+        #[arg(long, action = ArgAction::SetTrue, value_parser = flag(Confirmation::from_yes_flag))]
+        yes: Confirmation,
 
         /// Output raw JSON instead of human-readable format
         #[arg(long)]
@@ -554,8 +565,8 @@ pub enum ConnectionsAction {
         invitation_id: String,
 
         /// Confirm the action. Without this flag the command refuses.
-        #[arg(long)]
-        yes: bool,
+        #[arg(long, action = ArgAction::SetTrue, value_parser = flag(Confirmation::from_yes_flag))]
+        yes: Confirmation,
 
         /// Output raw JSON instead of human-readable format
         #[arg(long)]
@@ -630,8 +641,8 @@ pub enum SearchAction {
         reaction_type: String,
 
         /// Confirm the action. Without this flag the command refuses.
-        #[arg(long)]
-        yes: bool,
+        #[arg(long, action = ArgAction::SetTrue, value_parser = flag(Confirmation::from_yes_flag))]
+        yes: Confirmation,
 
         /// Output raw JSON instead of human-readable format
         #[arg(long)]
@@ -663,8 +674,8 @@ pub enum SearchAction {
         message: Option<String>,
 
         /// Confirm the action. Without this flag the command refuses.
-        #[arg(long)]
-        yes: bool,
+        #[arg(long, action = ArgAction::SetTrue, value_parser = flag(Confirmation::from_yes_flag))]
+        yes: Confirmation,
 
         /// Output raw JSON instead of human-readable format
         #[arg(long)]
@@ -817,8 +828,8 @@ pub enum MessagesAction {
         also: Vec<String>,
 
         /// Confirm the action. Without this flag the command refuses.
-        #[arg(long)]
-        yes: bool,
+        #[arg(long, action = ArgAction::SetTrue, value_parser = flag(Confirmation::from_yes_flag))]
+        yes: Confirmation,
 
         /// Output raw JSON response instead of human-readable format
         #[arg(long)]
@@ -836,8 +847,8 @@ pub enum MessagesAction {
         message: String,
 
         /// Confirm the action. Without this flag the command refuses.
-        #[arg(long)]
-        yes: bool,
+        #[arg(long, action = ArgAction::SetTrue, value_parser = flag(Confirmation::from_yes_flag))]
+        yes: Confirmation,
 
         /// Output raw JSON response instead of human-readable format
         #[arg(long)]
@@ -850,8 +861,8 @@ mod tests {
     use super::*;
     use clap::CommandFactory;
 
-    /// The `--yes` flag of a command line, or why clap refuses the line.
-    fn yes_flag(line: &str) -> Result<bool, String> {
+    /// What a flag of a command line was read as, or why clap refuses the line.
+    fn flag_value<T: Copy + Send + Sync + 'static>(line: &str, flag: &str) -> Result<T, String> {
         let matches = Cli::command()
             .try_get_matches_from(line.split(' '))
             .map_err(|e| e.to_string())?;
@@ -859,7 +870,28 @@ mod tests {
         while let Some((_, sub)) = leaf.subcommand() {
             leaf = sub;
         }
-        Ok(leaf.get_flag("yes"))
+        Ok(*leaf.get_one(flag).expect("a flag always has a value"))
+    }
+
+    fn yes_flag(line: &str) -> Result<Confirmation, String> {
+        flag_value(line, "yes")
+    }
+
+    #[test]
+    fn inbox_hides_spam_unless_all_is_given() {
+        assert_eq!(flag_value("li inbox", "all"), Ok(Spam::Hide));
+        assert_eq!(flag_value("li inbox --all", "all"), Ok(Spam::Show));
+    }
+
+    #[test]
+    fn profile_posts_fetches_first_comments_only_when_asked() {
+        let line = "li profile posts jane-doe";
+        let flag = "with_first_comment";
+        assert_eq!(flag_value(line, flag), Ok(FirstComment::Skip));
+        assert_eq!(
+            flag_value(&format!("{line} --with-first-comment"), flag),
+            Ok(FirstComment::Fetch)
+        );
     }
 
     #[test]
@@ -872,15 +904,23 @@ mod tests {
             "li connections accept 7000000000000000001 --secret abc123",
             "li connections withdraw 7000000000000000001",
         ] {
-            assert_eq!(yes_flag(&format!("{line} --yes")), Ok(true), "{line}");
-            assert_eq!(yes_flag(line), Ok(false), "{line}");
+            assert_eq!(
+                yes_flag(&format!("{line} --yes")),
+                Ok(Confirmation::Given),
+                "{line}"
+            );
+            assert_eq!(yes_flag(line), Ok(Confirmation::Missing), "{line}");
         }
     }
 
     #[test]
     fn the_accept_command_printed_under_an_invitation_has_yes() {
         let printed = crate::connections::accept_command("7000000000000000001", "abc123");
-        assert_eq!(yes_flag(&format!("li {printed}")), Ok(true), "{printed}");
+        assert_eq!(
+            yes_flag(&format!("li {printed}")),
+            Ok(Confirmation::Given),
+            "{printed}"
+        );
     }
 
     /// Every command with a `--yes` flag, with its full help text.

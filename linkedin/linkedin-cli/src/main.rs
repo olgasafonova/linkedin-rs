@@ -46,6 +46,7 @@ use messages::{
 use notifications::{cmd_notifications_list, cmd_notifications_mentions};
 use profile::{
     cmd_profile_audit, cmd_profile_me, cmd_profile_view, cmd_profile_viewers, cmd_profile_visit,
+    ProfileOutput,
 };
 use profile_posts::cmd_profile_posts;
 use search::{
@@ -89,7 +90,14 @@ async fn dispatch_profile(action: ProfileAction) {
             public_id,
             json,
             summary,
-        } => exit_on_err(cmd_profile_view(&public_id, json, summary).await),
+        } => {
+            let output = if summary {
+                ProfileOutput::SummaryJson
+            } else {
+                ProfileOutput::from_json_flag(json)
+            };
+            exit_on_err(cmd_profile_view(&public_id, output).await)
+        }
         ProfileAction::Visit { public_id, json } => {
             exit_on_err(cmd_profile_visit(&public_id, json).await)
         }
@@ -222,7 +230,7 @@ async fn dispatch_feed_write(action: FeedWriteAction) {
                 post_urn: &post_urn,
                 text: &text,
                 as_org: as_org.as_deref(),
-                confirmed: yes,
+                confirmation: yes,
                 raw_json: json,
             };
             exit_on_err(cmd_feed_comment(opts).await);
@@ -274,7 +282,7 @@ async fn dispatch_connections(action: ConnectionsAction) {
                 message: message.as_deref(),
                 pacing_ms,
                 stop_on_error,
-                confirmed: yes,
+                confirmation: yes,
             };
             exit_on_err(cmd_connections_invite_batch(opts).await);
         }
