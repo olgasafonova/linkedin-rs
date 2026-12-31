@@ -78,7 +78,7 @@ impl CliError {
                 "Hint: rerun the parent command (e.g. 'li search people \"…\"' or 'li feed list') first \
                  to populate the cache.",
             ),
-            _ => None,
+            CliError::Api(_) | CliError::Cache(_) | CliError::Input(_) | CliError::Other(_) => None,
         }
     }
 }

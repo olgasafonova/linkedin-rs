@@ -174,7 +174,7 @@ impl LinkedInClient {
         let li_at = cookies.get("li_at").map(|s| s.as_str());
         let client = Self::build(&device_id, &jsessionid, li_at, ClientOptions::from_env())?;
 
-        let base_url: url::Url = BASE_URL.parse().unwrap();
+        let base_url = parse_base_url()?;
         let importable = cookies
             .iter()
             .map(|(name, value)| BrowserCookie { name, value })
@@ -198,9 +198,7 @@ impl LinkedInClient {
         let default_headers = build_default_headers(device_id, &x_li_track)?;
 
         let jar = Arc::new(reqwest::cookie::Jar::default());
-        let base_url: url::Url = BASE_URL
-            .parse()
-            .map_err(|e| Error::Auth(format!("invalid base URL: {e}")))?;
+        let base_url = parse_base_url()?;
 
         jar.add_cookie_str(
             &format!(
@@ -378,12 +376,7 @@ impl LinkedInClient {
                 GraphqlVerdict::Fail(e) => return Err(e),
                 GraphqlVerdict::Retry => {
                     let delay = graphql_retry_delay(attempt);
-                    eprintln!(
-                        "GraphQL transient error -- retrying in {:.1}s (attempt {}/{})",
-                        delay.as_secs_f64(),
-                        attempt + 1,
-                        MAX_RETRIES
-                    );
+                    announce_retry(&retry_notice("GraphQL transient error", delay, attempt));
                     tokio::time::sleep(delay).await;
                     attempt += 1;
                 }
@@ -423,13 +416,8 @@ impl LinkedInClient {
                 GraphqlPostResult::Ok(val) => return Ok(val),
                 GraphqlPostResult::Retry(e) if attempt < MAX_RETRIES => {
                     let delay = graphql_retry_delay(attempt);
-                    eprintln!(
-                        "GraphQL transient error -- retrying in {:.1}s (attempt {}/{}): {:?}",
-                        delay.as_secs_f64(),
-                        attempt + 1,
-                        MAX_RETRIES,
-                        e
-                    );
+                    let notice = retry_notice("GraphQL transient error", delay, attempt);
+                    announce_retry(&format!("{notice}: {e:?}"));
                     tokio::time::sleep(delay).await;
                     attempt += 1;
                 }
@@ -665,7 +653,9 @@ fn judge_graphql_answer(
     }
     match without_the_data {
         GraphqlVerdict::Retry if !good_enough(json) => GraphqlVerdict::Retry,
-        _ => GraphqlVerdict::Accept,
+        GraphqlVerdict::Accept | GraphqlVerdict::Retry | GraphqlVerdict::Fail(_) => {
+            GraphqlVerdict::Accept
+        }
     }
 }
 
@@ -698,20 +688,26 @@ async fn decode_graphql_post_error(resp: reqwest::Response) -> GraphqlPostResult
 
 /// Decide whether a GraphQL-shaped error is worth retrying.
 fn is_retriable_graphql_error(err: &Error) -> bool {
-    match err {
-        Error::Api {
-            status: 200, body, ..
-        } => {
-            body.contains("Internal error fetching data from downstream")
-                || body.contains("Failed to get response from server")
-        }
-        _ => false,
-    }
+    let Error::Api {
+        status: 200, body, ..
+    } = err
+    else {
+        return false;
+    };
+    body.contains("Internal error fetching data from downstream")
+        || body.contains("Failed to get response from server")
 }
 
 fn graphql_retry_delay(attempt: u32) -> Duration {
     let ms = BASE_BACKOFF_MS * 2u64.pow(attempt);
     Duration::from_millis(ms.min(MAX_BACKOFF_MS))
+}
+
+/// [`BASE_URL`] as a URL, for the cookie jar.
+fn parse_base_url() -> Result<url::Url, Error> {
+    BASE_URL
+        .parse()
+        .map_err(|e| Error::Auth(format!("invalid base URL: {e}")))
 }
 
 fn generate_jsessionid() -> String {
@@ -802,14 +798,31 @@ async fn check_response_retryable(resp: reqwest::Response, attempt: u32) -> Retr
         let ms = BASE_BACKOFF_MS * 2u64.pow(attempt);
         Duration::from_millis(ms.min(MAX_BACKOFF_MS))
     });
-    eprintln!(
-        "HTTP {} -- retrying in {:.1}s (attempt {}/{})",
-        status_code,
-        delay.as_secs_f64(),
-        attempt + 1,
-        MAX_RETRIES
-    );
+    announce_retry(&retry_notice(
+        &format!("HTTP {status_code}"),
+        delay,
+        attempt,
+    ));
     RetryResult::Retry(delay)
+}
+
+/// The line that says why a call takes longer: what went wrong, how long the
+/// wait is, and which attempt comes next. `attempt` counts from 0.
+fn retry_notice(problem: &str, delay: Duration, attempt: u32) -> String {
+    format!(
+        "{problem} -- retrying in {:.1}s (attempt {}/{MAX_RETRIES})",
+        delay.as_secs_f64(),
+        attempt + 1
+    )
+}
+
+/// Print a retry notice. The only place where this library prints.
+#[expect(
+    clippy::print_stderr,
+    reason = "a retry can take 30 seconds, and the library has no other way to tell the caller why"
+)]
+fn announce_retry(notice: &str) {
+    eprintln!("{notice}");
 }
 
 /// Parse the body of a successful action: JSON, or `Null` when it is empty.
@@ -856,6 +869,14 @@ fn parse_retry_after_http_date(header: &str) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_notice_says_what_went_wrong_and_which_attempt_is_next() {
+        assert_eq!(
+            retry_notice("HTTP 429", Duration::from_millis(1500), 0),
+            "HTTP 429 -- retrying in 1.5s (attempt 1/3)"
+        );
+    }
 
     #[test]
     fn has_graphql_data_needs_a_non_null_payload() {

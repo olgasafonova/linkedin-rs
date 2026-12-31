@@ -36,7 +36,7 @@ pub async fn cmd_connections_list(opts: ConnectionsListOptions<'_>) -> CliResult
         return print_json(&value);
     }
 
-    let resp: ConnectionsResponse = serde_json::from_value(value.clone())
+    let resp: ConnectionsResponse = serde_json::from_value(value)
         .map_err(|e| CliError::Other(format!("failed to parse connections response: {e}")))?;
 
     if let Some(ref paging) = resp.paging {

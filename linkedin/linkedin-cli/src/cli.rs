@@ -191,63 +191,6 @@ pub enum FeedAction {
         #[arg(long)]
         json: bool,
     },
-    /// React to a post (like, celebrate, etc.)
-    ///
-    /// WARNING: This places a REAL reaction visible to the post's author
-    /// and their network. Without --yes nothing is sent.
-    React {
-        /// Post/activity URN, or the number shown in the last `feed list`
-        post_urn: String,
-
-        /// Reaction type: LIKE, PRAISE, EMPATHY, INTEREST, APPRECIATION, ENTERTAINMENT, CELEBRATION
-        #[arg(long = "type", default_value = "LIKE")]
-        reaction_type: String,
-
-        /// Confirm the action. Without this flag the command refuses.
-        #[arg(long)]
-        yes: bool,
-
-        /// Output raw JSON instead of human-readable format
-        #[arg(long)]
-        json: bool,
-    },
-    /// Remove a reaction from a post
-    Unreact {
-        /// Post/activity URN, or the number shown in the last `feed list`
-        post_urn: String,
-
-        /// Reaction type to remove: LIKE, PRAISE, EMPATHY, INTEREST, APPRECIATION, ENTERTAINMENT, CELEBRATION
-        #[arg(long = "type", default_value = "LIKE")]
-        reaction_type: String,
-
-        /// Output raw JSON instead of human-readable format
-        #[arg(long)]
-        json: bool,
-    },
-    /// Comment on a feed post
-    ///
-    /// WARNING: This creates a REAL COMMENT on a LinkedIn post.
-    /// Without --yes nothing is sent.
-    Comment {
-        /// Post/activity URN, or the number shown in the last `feed list`
-        post_urn: String,
-
-        /// The comment text
-        text: String,
-
-        /// Comment as a company page you administer: numeric organization
-        /// ID or full urn:li:organization:<id> URN
-        #[arg(long = "as-org")]
-        as_org: Option<String>,
-
-        /// Confirm the action. Without this flag the command refuses.
-        #[arg(long)]
-        yes: bool,
-
-        /// Output raw JSON instead of human-readable format
-        #[arg(long)]
-        json: bool,
-    },
     /// List your own posts with engagement analytics
     ///
     /// Shows your recent posts with impressions, reactions, comments, and
@@ -302,6 +245,73 @@ pub enum FeedAction {
     /// Fetches your last 20 posts and computes totals and averages for
     /// views, reactions, comments, and reposts.
     Stats {
+        /// Output raw JSON instead of human-readable format
+        #[arg(long)]
+        json: bool,
+    },
+    #[command(flatten)]
+    Write(FeedWriteAction),
+}
+
+/// The `feed` commands that change something on LinkedIn. `flatten` keeps
+/// them directly under `li feed`. They have an enum of their own so that
+/// each dispatcher in `main.rs` can name every command it handles, and the
+/// compiler refuses a new one that nobody handles.
+#[derive(Subcommand)]
+pub enum FeedWriteAction {
+    /// React to a post (like, celebrate, etc.)
+    ///
+    /// WARNING: This places a REAL reaction visible to the post's author
+    /// and their network. Without --yes nothing is sent.
+    React {
+        /// Post/activity URN, or the number shown in the last `feed list`
+        post_urn: String,
+
+        /// Reaction type: LIKE, PRAISE, EMPATHY, INTEREST, APPRECIATION, ENTERTAINMENT, CELEBRATION
+        #[arg(long = "type", default_value = "LIKE")]
+        reaction_type: String,
+
+        /// Confirm the action. Without this flag the command refuses.
+        #[arg(long)]
+        yes: bool,
+
+        /// Output raw JSON instead of human-readable format
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a reaction from a post
+    Unreact {
+        /// Post/activity URN, or the number shown in the last `feed list`
+        post_urn: String,
+
+        /// Reaction type to remove: LIKE, PRAISE, EMPATHY, INTEREST, APPRECIATION, ENTERTAINMENT, CELEBRATION
+        #[arg(long = "type", default_value = "LIKE")]
+        reaction_type: String,
+
+        /// Output raw JSON instead of human-readable format
+        #[arg(long)]
+        json: bool,
+    },
+    /// Comment on a feed post
+    ///
+    /// WARNING: This creates a REAL COMMENT on a LinkedIn post.
+    /// Without --yes nothing is sent.
+    Comment {
+        /// Post/activity URN, or the number shown in the last `feed list`
+        post_urn: String,
+
+        /// The comment text
+        text: String,
+
+        /// Comment as a company page you administer: numeric organization
+        /// ID or full urn:li:organization:<id> URN
+        #[arg(long = "as-org")]
+        as_org: Option<String>,
+
+        /// Confirm the action. Without this flag the command refuses.
+        #[arg(long)]
+        yes: bool,
+
         /// Output raw JSON instead of human-readable format
         #[arg(long)]
         json: bool,

@@ -19,11 +19,12 @@ cargo test
 ```
 
 - [ ] **`cargo fmt` clean** — CI runs `cargo fmt --check` and fails on any drift.
-- [ ] **`cargo clippy --all-targets` clean under `-D warnings`** — this includes `dead_code` and `unused_variables`. A helper with no caller yet, or a variable you write but never read, **fails the build**. If you're adding code a later PR will call, annotate it `#[allow(dead_code)] // wired up in <follow-up>` and remove the allow when the caller lands.
+- [ ] **`cargo clippy --all-targets` clean under `-D warnings`** — this includes `dead_code` and `unused_variables`. A helper with no caller yet, or a variable you write but never read, **fails the build**. If you're adding code a later PR will call, annotate it `#[expect(dead_code, reason = "wired up in <follow-up>")]`. The build then tells you to remove the line when the caller lands. `#[allow]` fails the lint check.
 - [ ] **`cargo build --all-targets` clean** — same `-D warnings` rule applies to tests and examples.
 - [ ] **`cargo test` green.**
 - [ ] **New code paths have tests** — see "Testing expectations" below.
 - [ ] **No new `.unwrap()`, `.expect()`, `panic!`, `unreachable!`, or unchecked indexing/slicing in non-test code.** A failed API call must return `Err`, not panic. (Test code may use `.unwrap()` freely.)
+- [ ] **A `match` on one of our own enums names every case** — no `_ =>`. The compiler then refuses a new command or error that nobody handles. A long flat `match` is fine; don't split it to lower a complexity score. The lint table is in `linkedin/Cargo.toml`, the limits (70 lines, 4 levels of nesting, 4 arguments) in `linkedin/clippy.toml`.
 - [ ] **The PR description says what you verified** — see the template below.
 
 ## Testing expectations

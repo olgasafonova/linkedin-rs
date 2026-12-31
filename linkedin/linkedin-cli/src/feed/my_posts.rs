@@ -28,7 +28,7 @@ pub async fn cmd_feed_my_posts(start: u32, count: u32, raw_json: bool) -> CliRes
         return print_json(&value);
     }
 
-    let feed: FeedResponse = serde_json::from_value(value.clone())
+    let feed: FeedResponse = serde_json::from_value(value)
         .map_err(|e| CliError::Other(format!("failed to parse response: {e}")))?;
 
     if let Some(ref paging) = feed.paging {

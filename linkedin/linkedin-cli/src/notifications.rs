@@ -24,7 +24,7 @@ pub async fn cmd_notifications_list(start: u32, count: u32, raw_json: bool) -> C
         return Ok(());
     }
 
-    let resp: NotificationCardsResponse = serde_json::from_value(value.clone())
+    let resp: NotificationCardsResponse = serde_json::from_value(value)
         .map_err(|e| CliError::Other(format!("failed to parse notifications response: {e}")))?;
 
     if let Some(ref paging) = resp.paging {

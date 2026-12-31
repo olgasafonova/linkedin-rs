@@ -22,7 +22,7 @@ mod util;
 
 use cli::{
     AuthAction, Cli, Commands, CompanyAction, ConnectionsAction, EventsAction, FeedAction,
-    MessagesAction, NotificationsAction, ProfileAction, SearchAction,
+    FeedWriteAction, MessagesAction, NotificationsAction, ProfileAction, SearchAction,
 };
 use util::exit_on_err;
 
@@ -63,12 +63,6 @@ async fn main() {
         Commands::Feed { action } => dispatch_feed(action).await,
         Commands::Connections { action } => dispatch_connections(action).await,
         Commands::Search { action } => dispatch_search(action).await,
-        other => dispatch_misc(other).await,
-    }
-}
-
-async fn dispatch_misc(cmd: Commands) {
-    match cmd {
         Commands::Events { action } => dispatch_events(action).await,
         Commands::Company { action } => dispatch_company(action).await,
         Commands::Notifications { action } => dispatch_notifications(action).await,
@@ -77,9 +71,6 @@ async fn dispatch_misc(cmd: Commands) {
         Commands::Completions { shell } => {
             clap_complete::generate(shell, &mut Cli::command(), "li", &mut std::io::stdout());
         }
-        _ => unreachable!(
-            "dispatch_misc only handles Events/Company/Notifications/Inbox/Who/Completions"
-        ),
     }
 }
 
@@ -203,24 +194,24 @@ async fn dispatch_feed(action: FeedAction) {
             exit_on_err(cmd_feed_reactions(opts).await);
         }
         FeedAction::Stats { json } => exit_on_err(cmd_feed_stats(json).await),
-        other => dispatch_feed_write(other).await,
+        FeedAction::Write(action) => dispatch_feed_write(action).await,
     }
 }
 
-async fn dispatch_feed_write(action: FeedAction) {
+async fn dispatch_feed_write(action: FeedWriteAction) {
     match action {
-        FeedAction::React {
+        FeedWriteAction::React {
             post_urn,
             reaction_type,
             yes,
             json,
         } => exit_on_err(cmd_feed_react(&post_urn, &reaction_type, yes, json).await),
-        FeedAction::Unreact {
+        FeedWriteAction::Unreact {
             post_urn,
             reaction_type,
             json,
         } => exit_on_err(cmd_feed_unreact(&post_urn, &reaction_type, json).await),
-        FeedAction::Comment {
+        FeedWriteAction::Comment {
             post_urn,
             text,
             as_org,
@@ -236,13 +227,12 @@ async fn dispatch_feed_write(action: FeedAction) {
             };
             exit_on_err(cmd_feed_comment(opts).await);
         }
-        FeedAction::Post {
+        FeedWriteAction::Post {
             text,
             visibility,
             yes,
             json,
         } => exit_on_err(cmd_feed_post(&text, &visibility, yes, json).await),
-        _ => unreachable!("dispatch_feed_write only handles React/Unreact/Comment/Post"),
     }
 }
 

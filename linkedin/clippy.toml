@@ -1,0 +1,5 @@
+# Limits for the lints in Cargo.toml. All code met them when they were set (31-12-2026).
+too-many-lines-threshold = 70
+too-many-arguments-threshold = 4
+excessive-nesting-threshold = 4
+allow-unwrap-in-tests = true
