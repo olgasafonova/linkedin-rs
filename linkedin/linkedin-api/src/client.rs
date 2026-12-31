@@ -57,6 +57,12 @@ const MAX_BACKOFF_MS: u64 = 30_000;
 /// 1 request per second keeps well under LinkedIn's rate limits.
 const DEFAULT_MIN_REQUEST_INTERVAL_MS: u64 = 1000;
 
+/// How long one request may take, from connecting to the end of the answer.
+/// Without a limit a connection that hangs keeps the caller waiting for ever.
+/// A request that runs into it is not sent again: a message or an invitation
+/// may have arrived.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Base URL for all LinkedIn API requests.
 pub(super) const BASE_URL: &str = "https://www.linkedin.com";
 
@@ -218,6 +224,7 @@ impl LinkedInClient {
         }
 
         let mut http_builder = reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
             .cookie_provider(jar.clone())
             .default_headers(default_headers);
         if let Some(proxy_url) = options.proxy_url.as_deref() {
@@ -895,6 +902,15 @@ mod tests {
         ] {
             assert_eq!(parse_retry_after_str(unusable), None, "{unusable}");
         }
+    }
+
+    /// `reqwest` offers no getter for the limit, only its Debug output.
+    #[test]
+    fn every_client_has_the_time_limit() {
+        let client = LinkedInClient::new().expect("client creation must succeed");
+        let shown = format!("{:?}", client.http());
+        let limit = format!("{REQUEST_TIMEOUT:?}");
+        assert!(shown.contains(&limit), "no {limit} in {shown}");
     }
 
     #[test]

@@ -893,10 +893,7 @@ pub async fn cmd_messages_send(
     }
 
     eprintln!("Sending message...");
-    let value = client
-        .send_group_message(&profile_urns, message)
-        .await
-        .map_err(|e| CliError::Other(format!("failed to send message: {e}")))?;
+    let value = client.send_group_message(&profile_urns, message).await?;
 
     if raw_json {
         print_json(&value)?;
@@ -1077,10 +1074,7 @@ pub async fn cmd_messages_reply(
     let (client, _path) = load_session_client()?;
     let conv_urn = ConversationUrn::from(conversation_id);
     eprintln!("Replying to conversation {}...", conversation_id);
-    let value = client
-        .reply_to_conversation(&conv_urn, message)
-        .await
-        .map_err(|e| CliError::Other(format!("failed to send reply: {e}")))?;
+    let value = client.reply_to_conversation(&conv_urn, message).await?;
 
     if raw_json {
         print_json(&value)?;

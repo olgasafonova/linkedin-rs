@@ -74,6 +74,7 @@ impl CliError {
                 Some(resolution_hint(*reason))
             }
             CliError::Api(ApiError::Api { status, body, .. }) => api_status_hint(*status, body),
+            CliError::Api(ApiError::Http(e)) if e.is_timeout() => Some(TIMEOUT_HINT),
             CliError::Input(msg) if msg.contains("out of range") => Some(
                 "Hint: rerun the parent command (e.g. 'li search people \"…\"' or 'li feed list') first \
                  to populate the cache.",
@@ -85,6 +86,10 @@ impl CliError {
 
 const STALE_SESSION_HINT: &str =
     "Hint: session looks stale. Refresh with: li auth login <li_at_cookie>";
+
+const TIMEOUT_HINT: &str =
+    "Hint: LinkedIn did not answer in time. If the command sends or changes something, check on \
+     LinkedIn whether it went through before you run it again.";
 
 /// Next step for an `ApiError::Api` response, keyed on the HTTP status.
 fn api_status_hint(status: u16, body: &str) -> Option<&'static str> {
@@ -166,6 +171,7 @@ impl From<String> for CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use linkedin_api::client::{ClientOptions, LinkedInClient};
 
     fn api_err(status: u16, body: &str) -> CliError {
         CliError::Api(ApiError::Api {
@@ -223,6 +229,25 @@ mod tests {
     fn hint_403_suggests_captcha_check() {
         let hint = api_err(403, "blocked").hint().unwrap();
         assert!(hint.contains("captcha"));
+    }
+
+    /// The error of a request to a server that takes the connection and then
+    /// never answers.
+    async fn timed_out_request() -> ApiError {
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", silent.local_addr().unwrap());
+        let client = LinkedInClient::with_options(ClientOptions::default()).unwrap();
+        let request = client.http().get(url);
+        let limit = std::time::Duration::from_millis(50);
+        request.timeout(limit).send().await.unwrap_err().into()
+    }
+
+    #[tokio::test]
+    async fn hint_after_a_timeout_says_to_check_before_running_it_again() {
+        let err = CliError::from(timed_out_request().await);
+        assert_eq!(err.exit_code(), exit_code::API);
+        let hint = err.hint().expect("a timeout has a hint");
+        assert!(hint.contains("before you run it again"), "{hint}");
     }
 
     #[test]
