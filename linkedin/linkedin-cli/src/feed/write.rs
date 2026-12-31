@@ -66,13 +66,10 @@ pub struct FeedCommentOptions<'a> {
 }
 
 pub async fn cmd_feed_comment(opts: FeedCommentOptions<'_>) -> CliResult<()> {
-    if opts.confirmation == Confirmation::Missing {
-        return Err(CliError::Input(
-            "this will create a REAL COMMENT on a LinkedIn post. \
-             Pass --yes to confirm."
-                .to_string(),
-        ));
-    }
+    require_yes(
+        opts.confirmation,
+        "create a REAL COMMENT on a LinkedIn post",
+    )?;
 
     let org_urn = opts.as_org.map(normalize_org_urn).transpose()?;
 
