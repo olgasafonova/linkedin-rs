@@ -1,6 +1,6 @@
 # Contributing to linkedin-rs
 
-Thanks for contributing. This is a private, solo-maintained crate that drives a **live LinkedIn account**, so the bar for merging is "demonstrably correct and safe," not "looks done." This guide exists so that expectation is visible up front — meet it and review is fast; skip it and the PR bounces.
+Thanks for contributing. This is a public repo with one maintainer, and its code drives a **live LinkedIn account**, so the bar for merging is "demonstrably correct and safe," not "looks done." This guide exists so that expectation is visible up front — meet it and review is fast; skip it and the PR bounces.
 
 The core principle: **the burden of proving a change is correct sits with the author, not the reviewer.** Review is for judgment (is this the right approach, does it fit the codebase). It is not for catching things CI catches.
 
@@ -61,7 +61,7 @@ This repo touches a live account, so the dependency surface is security-relevant
 ## Security and account safety
 
 - **Never log, print, or embed credentials, cookies, CSRF tokens, or session identifiers** in URLs, errors, or debug output.
-- **No `unsafe`** without a written justification in the PR and a `// SAFETY:` comment.
+- **No `unsafe`.** The lint table forbids it, so the build fails.
 - **No new network egress to non-LinkedIn hosts**, no telemetry, no phone-home. The media-upload client is intentionally credential-free — keep it that way.
 - Respect LinkedIn's rate limits and terms; changes that increase request volume or automation footprint need a note explaining the risk.
 
@@ -91,13 +91,13 @@ Copy this into your PR body:
 
 Review verdicts and what they mean for you:
 
-- **Approve** / **Approve with nits** — merge at your discretion; any comments are optional.
+- **Approve** / **Approve with nits** — the maintainer merges it; any comments are optional.
 - **Request changes** — there's a blocking item; fix it and re-request review.
 
 Reviewer comments are tagged by priority so you know what's required:
 
 - **Must-fix** — blocks merge.
 - **Should-fix** — fix in this PR; it's a real quality issue, not a blocker on its own.
-- **Could-defer** — fine as a follow-up; open an issue and link it.
+- **Could-defer** — fine as a follow-up; name it in the PR description under "Notes for the reviewer".
 
 If a comment is unclear, ask — a question is cheaper than a wrong guess. Thanks for holding the bar; it's what makes contributions here mergeable instead of a back-and-forth.
